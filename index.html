@@ -140,6 +140,7 @@
   .inv-amount { font-size: 15px; font-weight:700; }
   .inv-file-link { font-size: 12px; color: var(--accent); text-decoration: none; }
   .inv-nofile { font-size: 12px; color: var(--warning); }
+  .inv-uploading { font-size: 12px; color: #79c0ff; }
   .inv-status-row { display:flex; gap:8px; margin-top: 10px; }
   .inv-status-row select { flex:1; padding: 10px 12px; }
   .inv-status-row .btn { width:auto; margin:0; padding: 10px 16px; }
@@ -552,8 +553,11 @@
     <label>Status</label>
     <select id="upinv-status-filter" onchange="renderUploadInvoiceList()"></select>
     <div class="task-count-text" id="upinv-count"></div>
+    <div class="task-count-text" id="upinv-fresh" style="margin-top:2px;font-size:11px"></div>
     <div class="alert" id="alert-upinv"></div>
+    <div id="upinv-queue"></div>
     <div id="upinv-list"></div>
+    <button class="btn btn-outline" id="btn-upinv-more" style="display:none;margin-top:10px" onclick="loadOlderInvoiceBills(this)">Load older bills</button>
   </div>
 
   <!-- SCREEN: UPLOAD INVOICES - upload form for one bill -->
@@ -606,8 +610,10 @@
     <select id="invstat-filter" onchange="renderInvoiceStatusList()"></select>
     <input type="text" id="invstat-search" style="margin-top:10px" placeholder="Search vendor or bill number..." oninput="renderInvoiceStatusList()">
     <div class="task-count-text" id="invstat-count"></div>
+    <div class="task-count-text" id="invstat-fresh" style="margin-top:2px;font-size:11px"></div>
     <div class="alert" id="alert-invstat"></div>
     <div id="invstat-list"></div>
+    <button class="btn btn-outline" id="btn-invstat-more" style="display:none;margin-top:10px" onclick="loadOlderInvoiceBills(this)">Load older bills</button>
   </div>
 
 </div>
@@ -852,9 +858,10 @@ async function refreshAppData() {
   }
 }
 
+let lastSessionSyncAt = 0;
 function goHome() {
   showScreen("screen-home");
-  syncSessionWithServer();
+  if (Date.now() - lastSessionSyncAt > 60000) syncSessionWithServer();   // no need to re-check access more than once a minute
 }
 
 // Intercept hardware back button: trap on current screen instead of leaving app
@@ -932,6 +939,7 @@ async function doRegister() {
 function logout() {
   currentUser = null; currentModules = [];
   try { localStorage.removeItem("wwa_user"); } catch (e) {}
+  clearInvoiceCache();   // bills are not kept on a device after logging out
   document.getElementById("login-username").value = "";
   document.getElementById("login-password").value = "";
   showScreen("screen-login");
@@ -943,29 +951,69 @@ function logout() {
 let dropdownDataLoadedAt = 0;
 const DROPDOWN_DATA_TTL_MS = 60 * 60 * 1000; // 60 minutes - refresh is now primarily via the manual Refresh button
 
-async function loadDropdownData(force) {
-  if (!force && dropdownDataLoadedAt && (Date.now() - dropdownDataLoadedAt < DROPDOWN_DATA_TTL_MS)) {
-    return;
-  }
+// ============================================================
+// SAVED LISTS - the lists the modules search or show (machines, items, widgets...)
+// are kept on this device. A module opens instantly from the saved copy, and the
+// list is refreshed quietly in the background once it is more than an hour old,
+// instead of being downloaded again every time the app is opened.
+// ============================================================
+const PCACHE_PREFIX = "wwa_pc1_";
+const PCACHE_TTL_MS = 60 * 60 * 1000;
+
+function pcacheSave(key, value, at) {
+  try { localStorage.setItem(PCACHE_PREFIX + key, JSON.stringify({ at: at || Date.now(), v: value })); } catch (e) { /* storage full - skip */ }
+}
+function pcacheLoad(key) {
   try {
-    const data = await callApi("getDropdownData", { modules: currentModules || [] });
-    if (data.success) {
-      dropdownData = data;
-      dropdownDataLoadedAt = Date.now();
-      populateReasons();
-      populateLaborOptions();
-    } else {
-      showToast("Could not load dropdown data: " + (data.error || "unknown error"));
-    }
-  } catch (e) {
-    if (!dropdownDataLoadedAt) {
-      showToast("Could not connect to server - machine lists may be empty. Try reopening this module.");
-    }
+    const raw = localStorage.getItem(PCACHE_PREFIX + key);
+    if (!raw) return null;
+    const o = JSON.parse(raw);
+    return (o && typeof o.at === "number") ? o : null;
+  } catch (e) { return null; }
+}
+
+// Several callers asking for the same list at once share one request.
+const singleFlightMap = {};
+function singleFlight(key, fn) {
+  if (singleFlightMap[key]) return singleFlightMap[key];
+  const p = Promise.resolve().then(fn).finally(() => { delete singleFlightMap[key]; });
+  singleFlightMap[key] = p;
+  return p;
+}
+
+async function loadDropdownData(force) {
+  const sig = (currentModules || []).join("|");
+  if (!dropdownDataLoadedAt) {               // first use since the app opened: take the saved copy
+    const c = pcacheLoad("dropdown");
+    if (c && c.v && c.v.sig === sig && c.v.data) { dropdownData = c.v.data; dropdownDataLoadedAt = c.at; }
   }
+  const fresh = dropdownDataLoadedAt && (Date.now() - dropdownDataLoadedAt < DROPDOWN_DATA_TTL_MS);
+  if (!force && fresh) return;
+  const fetchIt = () => singleFlight("dropdown", async () => {
+    try {
+      const data = await callApi("getDropdownData", { modules: currentModules || [] });
+      if (data.success) {
+        dropdownData = data;
+        dropdownDataLoadedAt = Date.now();
+        pcacheSave("dropdown", { sig: sig, data: data }, dropdownDataLoadedAt);
+        populateReasons();
+        populateLaborOptions();
+      } else {
+        showToast("Could not load dropdown data: " + (data.error || "unknown error"));
+      }
+    } catch (e) {
+      if (!dropdownDataLoadedAt) {
+        showToast("Could not connect to server - machine lists may be empty. Try reopening this module.");
+      }
+    }
+  });
+  if (!force && dropdownDataLoadedAt) { fetchIt(); return; }   // an older saved copy is fine for now - refresh behind the scenes
+  await fetchIt();
 }
 
 function populateReasons() {
   const sel = document.getElementById("select-reason");
+  if (!sel) return;
   sel.innerHTML = '<option value="">Select Reason</option>';
   (dropdownData.reasons || []).forEach(r => {
     const opt = document.createElement("option"); opt.value = r; opt.textContent = r; sel.appendChild(opt);
@@ -974,6 +1022,7 @@ function populateReasons() {
 
 function populateLaborOptions() {
   const sel = document.getElementById("select-outside-labor");
+  if (!sel) return;
   sel.innerHTML = '<option value="">Select Outside Labor</option>';
   (dropdownData.outsideLaborList || []).forEach(l => {
     const opt = document.createElement("option"); opt.value = l; opt.textContent = l; sel.appendChild(opt);
@@ -999,6 +1048,7 @@ function renderHome() {
     grid.appendChild(div);
   });
   refreshUploadInvoiceBadge();
+  if (userHasInvoiceModules()) startInvoiceBackground();
 }
 
 async function openModule(mod) {
@@ -1038,13 +1088,13 @@ async function openModule(mod) {
     document.getElementById("upinv-status-filter").value = "__waiting__";
     document.getElementById("upinv-list").innerHTML = "";
     showScreen("screen-upload-invoices");
-    await openUploadInvoices(true);
+    await openUploadInvoices(false);   // opens from the saved copy; refreshes quietly if it is an hour old
   } else if (mod === "Invoice Status") {
     document.getElementById("invstat-search").value = "";
     hideAlert(document.getElementById("alert-drafter"));
     document.getElementById("invstat-list").innerHTML = "";
     showScreen("screen-invoice-status");
-    await openInvoiceStatus(true);
+    await openInvoiceStatus(false);
   } else if (mod === "Zoho Sync") {
     hideAlert(document.getElementById("alert-zoho-sync"));
     showScreen("screen-zoho-sync");
@@ -1171,18 +1221,33 @@ let megaParkRcToMachine = {};
 let dashboardSearchList = [];
 let megaParkMachineListLoadedAt = 0;
 
+function applyMegaParkList(d) {
+  megaParkMachineList = d.machines || [];
+  megaParkRcList = d.rcNumbers || [];
+  megaParkRcToMachine = d.rcToMachine || {};
+  dashboardSearchList = megaParkMachineList.concat(megaParkRcList.filter(rc => megaParkMachineList.indexOf(rc) === -1));
+}
+
 async function loadMegaParkMachineList(force) {
-  if (!force && megaParkMachineList.length && (Date.now() - megaParkMachineListLoadedAt < 60 * 60 * 1000)) return;
-  try {
-    const data = await callApi("getMegaParkMachineList", {});
-    if (data.success) {
-      megaParkMachineList = data.machines || [];
-      megaParkRcList = data.rcNumbers || [];
-      megaParkRcToMachine = data.rcToMachine || {};
-      dashboardSearchList = megaParkMachineList.concat(megaParkRcList.filter(rc => megaParkMachineList.indexOf(rc) === -1));
-      megaParkMachineListLoadedAt = Date.now();
-    }
-  } catch (e) { /* search will just show no results if this failed */ }
+  if (!megaParkMachineList.length) {
+    const c = pcacheLoad("megapark");
+    if (c && c.v && c.v.machines && c.v.machines.length) { applyMegaParkList(c.v); megaParkMachineListLoadedAt = c.at; }
+  }
+  const have = megaParkMachineList.length > 0;
+  const fresh = have && (Date.now() - megaParkMachineListLoadedAt < PCACHE_TTL_MS);
+  if (!force && fresh) return;
+  const fetchIt = () => singleFlight("megapark", async () => {
+    try {
+      const data = await callApi("getMegaParkMachineList", {});
+      if (data.success) {
+        applyMegaParkList(data);
+        megaParkMachineListLoadedAt = Date.now();
+        pcacheSave("megapark", { machines: data.machines || [], rcNumbers: data.rcNumbers || [], rcToMachine: data.rcToMachine || {} }, megaParkMachineListLoadedAt);
+      }
+    } catch (e) { /* search will just show no results if this failed */ }
+  });
+  if (!force && have) { fetchIt(); return; }
+  await fetchIt();
 }
 
 async function resetMovementScreen() {
@@ -1452,28 +1517,38 @@ async function removeDashboardMachine() {
 async function loadUnderRefurbWidgets(force) {
   const alertEl = document.getElementById("alert-dashboard-widgets");
   const countEl = document.getElementById("dashboard-widget-count");
-  if (!force && underRefurbRows.length && (Date.now() - underRefurbLoadedAt < 60 * 60 * 1000)) {
+  if (!underRefurbLoadedAt) {
+    const c = pcacheLoad("underrefurb");
+    if (c && Array.isArray(c.v)) { underRefurbRows = c.v; underRefurbLoadedAt = c.at; }
+  }
+  const have = underRefurbLoadedAt > 0;
+  if (have) { hideAlert(alertEl); renderUnderRefurbWidgets(underRefurbRows); }   // instant, from the saved copy
+  const fresh = have && (Date.now() - underRefurbLoadedAt < PCACHE_TTL_MS);
+  if (!force && fresh) return;
+  const background = have && !force;                                             // saved data is showing: refresh quietly behind it
+  if (!background) {
     hideAlert(alertEl);
-    renderUnderRefurbWidgets(underRefurbRows);
-    return;
+    countEl.textContent = "Loading...";
+    document.getElementById("dashboard-widget-list").innerHTML = "";
   }
-  hideAlert(alertEl);
-  countEl.textContent = "Loading...";
-  document.getElementById("dashboard-widget-list").innerHTML = "";
-  try {
-    const data = await callApiWithProgress("getUnderRefurbMachines", {}, "Loading machines...", 10);
-    if (data.success) {
-      underRefurbRows = data.rows || [];
-      underRefurbLoadedAt = Date.now();
-      renderUnderRefurbWidgets(underRefurbRows);
-    } else {
-      countEl.textContent = "";
-      showAlert(alertEl, "error", data.error || "Could not load machines.");
+  const run = singleFlight("underrefurb", async () => {
+    try {
+      const data = background ? await callApi("getUnderRefurbMachines", {})
+                              : await callApiWithProgress("getUnderRefurbMachines", {}, "Loading machines...", 10);
+      if (data.success) {
+        underRefurbRows = data.rows || [];
+        underRefurbLoadedAt = Date.now();
+        pcacheSave("underrefurb", underRefurbRows, underRefurbLoadedAt);
+        renderUnderRefurbWidgets(underRefurbRows);
+      } else if (!background) {
+        countEl.textContent = "";
+        showAlert(alertEl, "error", data.error || "Could not load machines.");
+      }
+    } catch (e) {
+      if (!background) { countEl.textContent = ""; showAlert(alertEl, "error", "Could not connect to server."); }
     }
-  } catch (e) {
-    countEl.textContent = "";
-    showAlert(alertEl, "error", "Could not connect to server.");
-  }
+  });
+  if (!background) await run;
 }
 
 // The widget list is filtered server-side by Column AA (IN Workshop = Yes) -
@@ -1558,33 +1633,49 @@ const MONTH_NAMES = ["", "Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug",
 let monthlyMovementRows = [];
 let monthlyMovementLoadedAt = 0;
 
+// Re-draws the table and month picker without losing the month the user has chosen.
+function showMonthlyMovement(rows) {
+  const sel = document.getElementById("movement-overview-month-select");
+  const prev = sel ? sel.value : "";
+  renderMonthlyMovementTable(rows);
+  populateMonthSelect(rows);
+  if (prev && sel) { sel.value = prev; if (sel.value === prev) renderMonthDetailCard(); }
+}
+
 async function loadMonthlyMovementData(force) {
   const alertEl = document.getElementById("alert-movement-overview");
-  if (!force && monthlyMovementRows.length && (Date.now() - monthlyMovementLoadedAt < 60 * 60 * 1000)) {
-    hideAlert(alertEl);
-    renderMonthlyMovementTable(monthlyMovementRows);
-    populateMonthSelect(monthlyMovementRows);
-    return;
+  if (!monthlyMovementLoadedAt) {
+    const c = pcacheLoad("monthly");
+    if (c && Array.isArray(c.v)) { monthlyMovementRows = c.v; monthlyMovementLoadedAt = c.at; }
   }
+  const have = monthlyMovementLoadedAt > 0;
+  if (have) { hideAlert(alertEl); showMonthlyMovement(monthlyMovementRows); }
+  const fresh = have && (Date.now() - monthlyMovementLoadedAt < PCACHE_TTL_MS);
+  if (!force && fresh) return;
+  const background = have && !force;
   const container = document.getElementById("movement-overview-table");
-  hideAlert(alertEl);
-  container.innerHTML = '<p style="color:var(--muted);font-size:13px">Loading...</p>';
-  document.getElementById("movement-overview-month-detail").style.display = "none";
-  try {
-    const data = await callApi("getMonthlyMovementData", {});
-    if (data.success) {
-      monthlyMovementRows = data.rows || [];
-      monthlyMovementLoadedAt = Date.now();
-      renderMonthlyMovementTable(monthlyMovementRows);
-      populateMonthSelect(monthlyMovementRows);
-    } else {
-      container.innerHTML = "";
-      showAlert(alertEl, "error", data.error || "Could not load data.");
-    }
-  } catch (e) {
-    container.innerHTML = "";
-    showAlert(alertEl, "error", "Could not connect to server.");
+  if (!background) {
+    hideAlert(alertEl);
+    container.innerHTML = '<p style="color:var(--muted);font-size:13px">Loading...</p>';
+    document.getElementById("movement-overview-month-detail").style.display = "none";
   }
+  const run = singleFlight("monthly", async () => {
+    try {
+      const data = await callApi("getMonthlyMovementData", {});
+      if (data.success) {
+        monthlyMovementRows = data.rows || [];
+        monthlyMovementLoadedAt = Date.now();
+        pcacheSave("monthly", monthlyMovementRows, monthlyMovementLoadedAt);
+        showMonthlyMovement(monthlyMovementRows);
+      } else if (!background) {
+        container.innerHTML = "";
+        showAlert(alertEl, "error", data.error || "Could not load data.");
+      }
+    } catch (e) {
+      if (!background) { container.innerHTML = ""; showAlert(alertEl, "error", "Could not connect to server."); }
+    }
+  });
+  if (!background) await run;
 }
 
 function populateMonthSelect(rows) {
@@ -2220,11 +2311,27 @@ const INCENTIVE_MAX_PENDING = 5;
 let incentiveNamesLoadedAt = 0;
 
 async function loadIncentiveNames(force) {
-  if (!force && incentiveNamesList.length && (Date.now() - incentiveNamesLoadedAt < 60 * 60 * 1000)) return;
-  try {
-    const data = await callApi("getIncentiveNames", {});
-    if (data.success) { incentiveNamesList = data.names || []; incentiveNamesLoadedAt = Date.now(); }
-  } catch (e) { /* list will just be empty if this failed - user can Refresh */ }
+  if (!incentiveNamesLoadedAt) {
+    const c = pcacheLoad("incentive");
+    if (c && Array.isArray(c.v) && c.v.length) { incentiveNamesList = c.v; incentiveNamesLoadedAt = c.at; }
+  }
+  const have = incentiveNamesList.length > 0;
+  const fresh = have && (Date.now() - incentiveNamesLoadedAt < PCACHE_TTL_MS);
+  if (!force && fresh) return;
+  const fetchIt = () => singleFlight("incentive", async () => {
+    try {
+      const data = await callApi("getIncentiveNames", {});
+      if (data.success) {
+        const changed = JSON.stringify(incentiveNamesList) !== JSON.stringify(data.names || []);
+        incentiveNamesList = data.names || [];
+        incentiveNamesLoadedAt = Date.now();
+        pcacheSave("incentive", incentiveNamesList, incentiveNamesLoadedAt);
+        if (changed && document.getElementById("screen-incentive").classList.contains("active")) renderIncentiveEmployeeList();
+      }
+    } catch (e) { /* list will just be empty if this failed - user can Refresh */ }
+  });
+  if (!force && have) { fetchIt(); return; }
+  await fetchIt();
 }
 
 function resetIncentiveScreen() {
@@ -2389,11 +2496,26 @@ async function uploadPendingIncentive(localId) {
 // as a batch - only logs a "Stock Gap" row if it differs from Zoho)
 // ============================================================
 async function loadItemStockList(force) {
-  if (!force && zohoItemList.length && (Date.now() - zohoItemListLoadedAt < 60 * 60 * 1000)) return;
-  try {
-    const data = await callApiWithProgress("getItemStockList", {}, "Loading item list...", 10);
-    if (data.success) { zohoItemList = data.items || []; zohoItemListLoadedAt = Date.now(); }
-  } catch (e) { /* search will just show no results if this failed */ }
+  if (!zohoItemList.length) {
+    const c = pcacheLoad("items");
+    if (c && Array.isArray(c.v) && c.v.length) { zohoItemList = c.v; zohoItemListLoadedAt = c.at; }
+  }
+  const have = zohoItemList.length > 0;
+  const fresh = have && (Date.now() - zohoItemListLoadedAt < PCACHE_TTL_MS);
+  if (!force && fresh) return;
+  const background = have && !force;           // saved list is usable right now - refresh it quietly
+  const run = singleFlight("items", async () => {
+    try {
+      const data = background ? await callApi("getItemStockList", {})
+                              : await callApiWithProgress("getItemStockList", {}, "Loading item list...", 10);
+      if (data.success) {
+        zohoItemList = data.items || [];
+        zohoItemListLoadedAt = Date.now();
+        pcacheSave("items", zohoItemList, zohoItemListLoadedAt);
+      }
+    } catch (e) { /* search will just show no results if this failed */ }
+  });
+  if (!background) await run;
 }
 
 function resetAuditScreen() {
@@ -2616,30 +2738,40 @@ let inventoryLoadedAt = 0;
 
 async function loadInventoryMachines(force) {
   const alertEl = document.getElementById("alert-inventory");
-  if (!force && inventoryRowsCache && (Date.now() - inventoryLoadedAt < 60 * 60 * 1000)) {
-    hideAlert(alertEl);
-    renderInventoryList(inventoryRowsCache);
-    return;
+  if (!inventoryLoadedAt) {
+    const c = pcacheLoad("inventory");
+    if (c && Array.isArray(c.v)) { inventoryRowsCache = c.v; inventoryLoadedAt = c.at; }
   }
+  const have = inventoryLoadedAt > 0 && !!inventoryRowsCache;
+  if (have) { hideAlert(alertEl); renderInventoryList(inventoryRowsCache); }
+  const fresh = have && (Date.now() - inventoryLoadedAt < PCACHE_TTL_MS);
+  if (!force && fresh) return;
+  const background = have && !force;
   const countEl = document.getElementById("inventory-count");
   const container = document.getElementById("inventory-list");
-  hideAlert(alertEl);
-  countEl.textContent = "Loading...";
-  container.innerHTML = "";
-  try {
-    const data = await callApiWithProgress("getInventoryMachines", {}, "Loading inventory...", 10);
-    if (data.success) {
-      inventoryRowsCache = data.rows || [];
-      inventoryLoadedAt = Date.now();
-      renderInventoryList(inventoryRowsCache);
-    } else {
-      countEl.textContent = "";
-      showAlert(alertEl, "error", data.error || "Could not load inventory.");
-    }
-  } catch (e) {
-    countEl.textContent = "";
-    showAlert(alertEl, "error", "Could not connect to server.");
+  if (!background) {
+    hideAlert(alertEl);
+    countEl.textContent = "Loading...";
+    container.innerHTML = "";
   }
+  const run = singleFlight("inventory", async () => {
+    try {
+      const data = background ? await callApi("getInventoryMachines", {})
+                              : await callApiWithProgress("getInventoryMachines", {}, "Loading inventory...", 10);
+      if (data.success) {
+        inventoryRowsCache = data.rows || [];
+        inventoryLoadedAt = Date.now();
+        pcacheSave("inventory", inventoryRowsCache, inventoryLoadedAt);
+        renderInventoryList(inventoryRowsCache);
+      } else if (!background) {
+        countEl.textContent = "";
+        showAlert(alertEl, "error", data.error || "Could not load inventory.");
+      }
+    } catch (e) {
+      if (!background) { countEl.textContent = ""; showAlert(alertEl, "error", "Could not connect to server."); }
+    }
+  });
+  if (!background) await run;
 }
 
 function renderInventoryList(rows) {
@@ -2702,15 +2834,36 @@ function photoImgHtml(p, extraClass) {
 // INVOICES - shared data for "Upload Invoices" and "Invoice Status"
 // (Purchase Bills tab of the Zoho Report sheet; Mail column = status)
 // ============================================================
-let invoiceBills = null;          // cached bill list from getPurchaseBills
-let invoiceBillsLoadedAt = 0;
+//
+// HOW IT STAYS FAST
+//  - The server keeps a ready-made copy of all bills (rebuilt every hour in the
+//    background), so a request never scans the whole sheet.
+//  - Only the last 7 days of bills are downloaded; "Load older bills" adds 30 days
+//    at a time. Totals (badge, payment-draft summary) always cover ALL bills.
+//  - Everything fetched is saved on this device: screens open instantly from the
+//    saved copy and refresh quietly in the background (at most once an hour, or
+//    with the Refresh button).
+//  - Invoice uploads go into a background queue, so the next bill can be started
+//    straight away.
+let invoiceBills = null;          // bills currently loaded (a date window, newest first); null = nothing yet
+let invoiceStats = null;          // totals for ALL bills, from the server (badge + payment-draft summary)
+let invoiceVersion = "";          // server snapshot version the loaded bills belong to
+let invoiceWindowFrom = "";       // oldest date (yyyy-mm-dd) the loaded bills reach back to
+let invoiceOlderCount = 0;        // how many older bills are still on the server
+let invoiceBillsLoadedAt = 0;     // when the app last checked with the server
 let invoiceStatuses = [];
 let invoiceUploadSkipStatuses = [];
+let invoiceNeedsForce = false;    // next refresh makes the server rebuild from the sheet (e.g. after a Zoho sync)
+let invoiceRefreshPromise = null;
 let selectedUploadBill = null;
 let selectedUploadVendor = "";    // "" = all vendors
 let invoicePdfFile = null;        // a chosen PDF (File)
 let invoicePhotoFiles = [];       // chosen photos (File[]), merged into one PDF on upload
 const INVOICE_MAX_BYTES = 15 * 1024 * 1024;
+const INVOICE_CACHE_KEY = "wwa_invoice_cache_v1";
+const INVOICE_REFRESH_MS = 60 * 60 * 1000;   // background refresh: at most once an hour
+const INVOICE_FIRST_DAYS = 7;                // first load = the last 7 days
+const INVOICE_MORE_DAYS = 30;                // each "Load older bills" adds 30 days
 
 function formatINR(n) {
   return "\u20B9" + Number(n || 0).toLocaleString("en-IN", { minimumFractionDigits: 2, maximumFractionDigits: 2 });
@@ -2724,16 +2877,402 @@ function billMatchesSearch(b, q) {
   return b.vendor.toLowerCase().includes(q) || b.billNumber.toLowerCase().includes(q);
 }
 
-async function loadInvoiceBills(force) {
-  if (!force && invoiceBills && (Date.now() - invoiceBillsLoadedAt < 5 * 60 * 1000)) return true;
-  const data = await callApiWithProgress("getPurchaseBills", {}, "Loading bills...", 10);
-  if (!data.success) throw new Error(data.error || "Could not load bills.");
-  invoiceBills = data.bills || [];
-  invoiceStatuses = data.statuses || [];
-  invoiceUploadSkipStatuses = data.uploadSkipStatuses || [];
+// ---------- the saved copy on this device ----------
+function saveInvoiceCache() {
+  try {
+    localStorage.setItem(INVOICE_CACHE_KEY, JSON.stringify({
+      bills: invoiceBills, stats: invoiceStats, version: invoiceVersion, windowFrom: invoiceWindowFrom,
+      olderCount: invoiceOlderCount, loadedAt: invoiceBillsLoadedAt, statuses: invoiceStatuses, skip: invoiceUploadSkipStatuses
+    }));
+  } catch (e) { /* storage full - the app just keeps working from memory */ }
+}
+
+// Loads the saved copy into memory (once). Returns true if there is something to show.
+function hydrateInvoiceCache() {
+  if (invoiceBills) return true;
+  try {
+    const raw = localStorage.getItem(INVOICE_CACHE_KEY);
+    if (!raw) return false;
+    const c = JSON.parse(raw);
+    if (!c || !Array.isArray(c.bills)) return false;
+    invoiceBills = c.bills;
+    invoiceStats = c.stats || null;
+    invoiceVersion = c.version || "";
+    invoiceWindowFrom = c.windowFrom || "";
+    invoiceOlderCount = c.olderCount || 0;
+    invoiceBillsLoadedAt = c.loadedAt || 0;
+    invoiceStatuses = c.statuses || [];
+    invoiceUploadSkipStatuses = c.skip || [];
+    return true;
+  } catch (e) { return false; }
+}
+
+function clearInvoiceCache() {
+  invoiceBills = null; invoiceStats = null; invoiceVersion = ""; invoiceWindowFrom = "";
+  invoiceOlderCount = 0; invoiceBillsLoadedAt = 0;
+  try { localStorage.removeItem(INVOICE_CACHE_KEY); } catch (e) {}
+}
+
+function invoiceDataIsStale() {
+  return !invoiceBills || (Date.now() - invoiceBillsLoadedAt) > (INVOICE_REFRESH_MS - 60000);
+}
+
+function invoiceWaitingCount() {
+  return invoiceStats ? invoiceStats.waiting : (invoiceBills || []).filter(billNeedsInvoice).length;
+}
+
+function invoiceErrorMessage(e) {
+  if (e && e.name === "SyntaxError") return "The server sent an unreadable reply (it may be busy or over its daily limit). Please try again in a minute.";
+  return e && e.message && e.message !== "Failed to fetch" ? e.message : "Could not connect to server.";
+}
+
+function isoToDisplayDate(iso) {
+  const p = String(iso || "").split("-");
+  return p.length === 3 ? p[2] + "-" + p[1] + "-" + p[0] : String(iso || "");
+}
+
+// ---------- getting data from the server ----------
+
+// Puts a server reply into memory + the saved copy. Returns true if the bills changed.
+function applyInvoiceData(data, append) {
+  if (data.notModified) {                       // nothing new on the server - just note that we checked
+    invoiceBillsLoadedAt = Date.now();
+    if (data.stats) invoiceStats = data.stats;
+    saveInvoiceCache();
+    updateUploadInvoiceBadge(invoiceWaitingCount());
+    return false;
+  }
+  invoiceBills = append ? (invoiceBills || []).concat(data.bills || []) : (data.bills || []);
+  if (data.statuses && data.statuses.length) invoiceStatuses = data.statuses;
+  if (data.uploadSkipStatuses) invoiceUploadSkipStatuses = data.uploadSkipStatuses;
+  if (data.stats) invoiceStats = data.stats;
+  if (data.windowFrom) invoiceWindowFrom = data.windowFrom;
+  invoiceOlderCount = data.olderCount || 0;
+  if (!append) invoiceVersion = data.version || "";
   invoiceBillsLoadedAt = Date.now();
-  updateUploadInvoiceBadge(invoiceBills.filter(billNeedsInvoice).length);
+  saveInvoiceCache();
+  updateUploadInvoiceBadge(invoiceWaitingCount());
   return true;
+}
+
+// Refreshes what is already loaded (same date reach). The first ever load asks for the last 7 days.
+// opts.force: make the server rebuild its snapshot from the sheet first (Refresh button).
+// opts.noVersion: always return the data, even if the server says nothing changed.
+// Several callers at once share one request. Resolves true if the bills changed.
+function refreshInvoiceBills(opts) {
+  opts = opts || {};
+  if (invoiceRefreshPromise) return invoiceRefreshPromise;
+  const payload = {};
+  if (invoiceBills && invoiceWindowFrom) {
+    payload.from = invoiceWindowFrom;
+    if (!opts.noVersion && invoiceVersion) payload.knownVersion = invoiceVersion;
+  } else {
+    payload.days = INVOICE_FIRST_DAYS;
+  }
+  if (opts.force || invoiceNeedsForce) { payload.force = true; delete payload.knownVersion; }
+  invoiceRefreshPromise = (async () => {
+    try {
+      const data = await callApi("getPurchaseBills", payload);
+      if (!data || !data.success) {
+        throw new Error((data && data.error) || ("Unexpected reply from the server: " + String(JSON.stringify(data)).slice(0, 140)));
+      }
+      invoiceNeedsForce = false;
+      return applyInvoiceData(data, false);
+    } finally {
+      invoiceRefreshPromise = null;
+    }
+  })();
+  return invoiceRefreshPromise;
+}
+
+// "Load older bills": fetches the next 30 days before what is loaded and adds them to the list.
+async function loadOlderInvoiceBills(btn) {
+  if (!invoiceWindowFrom) return;
+  if (btn) { btn.disabled = true; btn.innerHTML = '<span class="spinner"></span>Loading...'; }
+  try {
+    const prevVersion = invoiceVersion;
+    const data = await callApi("getPurchaseBills", { to: invoiceWindowFrom, days: INVOICE_MORE_DAYS });
+    if (!data || !data.success) throw new Error((data && data.error) || "Could not load older bills.");
+    applyInvoiceData(data, true);
+    renderInvoiceScreens();
+    // the server's data changed while we were paging back: reload what we hold so every part is from the same moment
+    if (prevVersion && data.version && data.version !== prevVersion) {
+      refreshInvoiceBills({ noVersion: true }).then(changed => { if (changed) renderInvoiceScreens(); }).catch(() => {});
+    }
+  } catch (e) {
+    showToast(invoiceErrorMessage(e));
+    renderInvoiceScreens();
+  }
+}
+
+// ---------- showing it ----------
+function invoiceFreshnessText() {
+  if (!invoiceBillsLoadedAt) return "";
+  const d = new Date(invoiceBillsLoadedAt);
+  const hhmm = String(d.getHours()).padStart(2, "0") + ":" + String(d.getMinutes()).padStart(2, "0");
+  return "Updated " + hhmm + (invoiceWindowFrom ? "  |  bills from " + isoToDisplayDate(invoiceWindowFrom) : "");
+}
+
+function setInvoiceFreshness(text) {
+  ["upinv-fresh", "invstat-fresh"].forEach(id => { const el = document.getElementById(id); if (el) el.textContent = text; });
+}
+
+function renderInvoiceScreens() {
+  if (!invoiceBills) return;
+  renderUploadInvoiceList();
+  renderInvoiceStatusList();
+  renderDrafterSummary();
+  renderInvoiceQueue();
+  setInvoiceFreshness(invoiceFreshnessText());
+}
+
+// Opens a screen from the saved copy straight away, and only waits for the server
+// when there is nothing saved yet (or the Refresh button asked for fresh data).
+async function ensureInvoiceData(hadData, force, countId, alertEl) {
+  if (hadData && !force && !invoiceDataIsStale()) { setInvoiceFreshness(invoiceFreshnessText()); return; }
+  setInvoiceFreshness(hadData ? "Updating..." : "");
+  const run = refreshInvoiceBills({ force: !!force });
+  if (hadData && !force) {                       // saved data is on screen: refresh quietly behind it
+    run.then(changed => { if (changed) renderInvoiceScreens(); else setInvoiceFreshness(invoiceFreshnessText()); })
+       .catch(() => { setInvoiceFreshness("Couldn't reach the server - showing saved data.  " + invoiceFreshnessText()); });
+    return;
+  }
+  try {
+    await run;
+    renderInvoiceScreens();
+  } catch (e) {
+    document.getElementById(countId).textContent = "";
+    showAlert(alertEl, "error", invoiceErrorMessage(e));
+    if (hadData) setInvoiceFreshness("Couldn't reach the server - showing saved data.  " + invoiceFreshnessText());
+  }
+}
+
+// ---------- background upload queue ----------
+// A chosen invoice is saved on the device first and uploaded in the background,
+// so the next bill can be started straight away. Survives closing the app.
+let invoiceQueueMeta = [];            // mirror of the queue's small records (no file data)
+let invoiceQueueSig = "";
+let invoiceQueueRunning = false;
+let invoiceQueueBooted = false;
+let invoiceQueueRetryTimer = null;
+let invQueueDbPromise = null;
+let invQueueMemory = null;            // only used if IndexedDB isn't available: { meta: {}, data: {} }
+
+function invQueueDb() {
+  if (invQueueMemory) return Promise.resolve(null);
+  if (!invQueueDbPromise) {
+    invQueueDbPromise = new Promise(resolve => {
+      const fallback = () => { invQueueMemory = { meta: {}, data: {} }; resolve(null); };
+      try {
+        const req = indexedDB.open("wwa_invoice_queue", 1);
+        req.onupgradeneeded = () => {
+          req.result.createObjectStore("meta", { keyPath: "id" });
+          req.result.createObjectStore("data", { keyPath: "id" });
+        };
+        req.onsuccess = () => resolve(req.result);
+        req.onerror = fallback;
+        req.onblocked = fallback;
+      } catch (e) { fallback(); }
+    });
+  }
+  return invQueueDbPromise;
+}
+
+function invIdbRequest(req) {
+  return new Promise((resolve, reject) => { req.onsuccess = () => resolve(req.result); req.onerror = () => reject(req.error); });
+}
+function invIdbDone(tx) {
+  return new Promise((resolve, reject) => { tx.oncomplete = () => resolve(); tx.onerror = () => reject(tx.error); tx.onabort = () => reject(tx.error); });
+}
+
+async function invQueueMetaAll() {
+  const db = await invQueueDb();
+  if (!db) return Object.keys(invQueueMemory.meta).map(k => invQueueMemory.meta[k]);
+  return invIdbRequest(db.transaction("meta", "readonly").objectStore("meta").getAll());
+}
+
+async function invQueuePut(meta, base64Pdf) {
+  const db = await invQueueDb();
+  if (!db) {
+    invQueueMemory.meta[meta.id] = meta;
+    if (base64Pdf !== undefined) invQueueMemory.data[meta.id] = base64Pdf;
+    return;
+  }
+  const tx = db.transaction(["meta", "data"], "readwrite");
+  tx.objectStore("meta").put(meta);
+  if (base64Pdf !== undefined) tx.objectStore("data").put({ id: meta.id, base64Pdf: base64Pdf });
+  await invIdbDone(tx);
+}
+
+async function invQueueGetData(id) {
+  const db = await invQueueDb();
+  if (!db) return invQueueMemory.data[id] || "";
+  const rec = await invIdbRequest(db.transaction("data", "readonly").objectStore("data").get(id));
+  return rec ? rec.base64Pdf : "";
+}
+
+async function invQueueDelete(id) {
+  const db = await invQueueDb();
+  if (!db) { delete invQueueMemory.meta[id]; delete invQueueMemory.data[id]; return; }
+  const tx = db.transaction(["meta", "data"], "readwrite");
+  tx.objectStore("meta").delete(id);
+  tx.objectStore("data").delete(id);
+  await invIdbDone(tx);
+}
+
+function invoiceJobFor(billId) {
+  return invoiceQueueMeta.find(j => j.billId === billId) || null;
+}
+
+async function enqueueInvoiceUpload(bill, base64Pdf) {
+  // only the latest file for a bill matters: drop older waiting/failed jobs for the same bill
+  const metas = await invQueueMetaAll();
+  for (const old of metas.filter(j => j.billId === bill.billId && j.status !== "uploading")) await invQueueDelete(old.id);
+  const job = {
+    id: "inv_" + Date.now() + "_" + Math.random().toString(36).slice(2, 7),
+    billId: bill.billId, vendor: bill.vendor, billNumber: bill.billNumber, username: currentUser,
+    status: "queued", attempts: 0, error: "", createdAt: Date.now(),
+    sizeKb: Math.round(base64Pdf.length * 0.75 / 1024)
+  };
+  await invQueuePut(job, base64Pdf);
+  invoiceQueueMeta = invoiceQueueMeta.filter(j => j.billId !== bill.billId).concat([job]);
+}
+
+function scheduleInvoiceQueueRetry() {
+  if (invoiceQueueRetryTimer) return;
+  invoiceQueueRetryTimer = setTimeout(() => { invoiceQueueRetryTimer = null; processInvoiceQueue(); }, 30000);
+}
+
+// Applies a finished upload to the bills on screen and the saved copy.
+function applyUploadedInvoice(billId, res) {
+  const b = (invoiceBills || []).find(x => x.billId === billId);
+  if (b) { b.fileId = res.fileId; b.uploadedBy = currentUser; if (res.uploadedAt) b.uploadedAt = res.uploadedAt; }
+  if (res.stats) invoiceStats = res.stats;
+  saveInvoiceCache();
+  updateUploadInvoiceBadge(invoiceWaitingCount());
+  // no totals in the reply (server couldn't patch its snapshot): fetch fresh ones in the background
+  if (!res.stats) refreshInvoiceBills({ noVersion: true }).then(changed => { if (changed) renderInvoiceScreens(); }).catch(() => {});
+}
+
+async function processInvoiceQueue() {
+  if (invoiceQueueRunning || !currentUser) return;
+  invoiceQueueRunning = true;
+  try {
+    if (!invoiceQueueBooted) {                    // an upload interrupted by closing the app starts over
+      invoiceQueueBooted = true;
+      for (const j of await invQueueMetaAll()) if (j.status === "uploading") { j.status = "queued"; await invQueuePut(j); }
+    }
+    for (;;) {
+      const jobs = (await invQueueMetaAll()).filter(j => j.status === "queued").sort((a, b) => a.createdAt - b.createdAt);
+      if (!jobs.length) break;
+      const job = jobs[0];
+      job.status = "uploading"; job.error = "";
+      await invQueuePut(job);
+      renderInvoiceQueue();
+
+      let res = null, networkError = false;
+      try {
+        const base64Pdf = await invQueueGetData(job.id);
+        if (!base64Pdf) res = { success: false, error: "The saved file is missing - please attach the invoice again." };
+        else res = await callApi("uploadInvoice", { username: job.username || currentUser, billId: job.billId, base64Pdf: base64Pdf });
+      } catch (e) { networkError = true; }
+
+      if (networkError || (res && !res.success && /busy/i.test(res.error || ""))) {
+        job.attempts = (job.attempts || 0) + 1;
+        job.status = job.attempts >= 5 ? "failed" : "queued";
+        job.error = networkError ? "No connection to the server" : "Server was busy";
+        job.error += job.status === "failed" ? " - tap Retry" : " - will try again shortly";
+        await invQueuePut(job);
+        renderInvoiceQueue();
+        if (job.status === "queued") scheduleInvoiceQueueRetry();
+        break;
+      }
+      if (res.success) {
+        await invQueueDelete(job.id);
+        applyUploadedInvoice(job.billId, res);
+        showToast("Invoice saved: " + (res.folderName || job.vendor) + " / " + (res.fileName || job.billNumber));
+        if (navigator.vibrate) navigator.vibrate(100);
+      } else {
+        job.status = "failed"; job.error = res.error || "Upload failed";
+        await invQueuePut(job);
+      }
+      renderInvoiceScreens();
+    }
+  } catch (e) {
+    /* unexpected storage problem - leave the queue as it is, it will be retried */
+  } finally {
+    invoiceQueueRunning = false;
+    renderInvoiceQueue();
+  }
+}
+
+async function renderInvoiceQueue() {
+  let jobs = [];
+  try { jobs = await invQueueMetaAll(); } catch (e) { jobs = []; }
+  jobs.sort((a, b) => a.createdAt - b.createdAt);
+  invoiceQueueMeta = jobs;
+  const sig = jobs.map(j => j.billId + ":" + j.status).join("|");
+  const box = document.getElementById("upinv-queue");
+  if (box) {
+    box.innerHTML = "";
+    jobs.forEach(j => {
+      const label = j.status === "uploading" ? "&#9203; Uploading..." : j.status === "failed" ? "&#9888;&#65039; Not uploaded" : "&#9203; Waiting to upload";
+      const card = document.createElement("div");
+      card.className = "task-card";
+      card.innerHTML =
+        '<div class="task-title">' + escHtml(j.vendor) + '</div>' +
+        '<div class="task-sub">Bill ' + escHtml(j.billNumber) + '  |  ' + label + '</div>' +
+        (j.error ? '<div class="task-meta" style="color:var(--warning)">' + escHtml(j.error) + '</div>' : '') +
+        (j.status === "failed" ? '<div class="inv-status-row"><button class="btn btn-primary">Retry</button><button class="btn btn-outline">Discard</button></div>' : '');
+      if (j.status === "failed") {
+        const btns = card.querySelectorAll("button");
+        btns[0].onclick = () => retryInvoiceJob(j.id);
+        btns[1].onclick = () => discardInvoiceJob(j.id);
+      }
+      box.appendChild(card);
+    });
+  }
+  if (sig !== invoiceQueueSig) { invoiceQueueSig = sig; if (invoiceBills) renderUploadInvoiceList(); } // refresh the "Uploading" chips
+}
+
+async function retryInvoiceJob(id) {
+  const metas = await invQueueMetaAll();
+  const j = metas.find(x => x.id === id);
+  if (!j) return;
+  j.status = "queued"; j.attempts = 0; j.error = "";
+  await invQueuePut(j);
+  renderInvoiceQueue();
+  processInvoiceQueue();
+}
+
+async function discardInvoiceJob(id) {
+  if (!confirm("Discard this invoice? It will not be uploaded.")) return;
+  await invQueueDelete(id);
+  renderInvoiceQueue();
+}
+
+// ---------- the hourly background check ----------
+let invoiceBgStarted = false;
+function userHasInvoiceModules() {
+  return currentModules.includes("Upload Invoices") || currentModules.includes("Invoice Status");
+}
+
+// Runs from the hourly timer, when the app comes back to the foreground, when the phone
+// reconnects, and whenever Home is shown. Costs nothing unless the saved data is an hour old.
+function backgroundInvoiceTick() {
+  if (!currentUser || !userHasInvoiceModules()) return;
+  processInvoiceQueue();
+  hydrateInvoiceCache();
+  if (!invoiceDataIsStale()) return;
+  refreshInvoiceBills({}).then(changed => { if (changed) renderInvoiceScreens(); else setInvoiceFreshness(invoiceFreshnessText()); }).catch(() => {});
+}
+
+function startInvoiceBackground() {
+  if (invoiceBgStarted) return;
+  invoiceBgStarted = true;
+  setInterval(backgroundInvoiceTick, INVOICE_REFRESH_MS);
+  document.addEventListener("visibilitychange", () => { if (!document.hidden) backgroundInvoiceTick(); });
+  window.addEventListener("online", backgroundInvoiceTick);
 }
 
 // Home-screen badge on the "Upload Invoices" tile
@@ -2743,44 +3282,54 @@ function updateUploadInvoiceBadge(count) {
   badge.textContent = count > 99 ? "99+" : String(count);
   badge.classList.toggle("show", count > 0);
 }
-async function refreshUploadInvoiceBadge() {
+function refreshUploadInvoiceBadge() {
   if (!currentModules.includes("Upload Invoices")) return;
-  try {
-    const data = await callApi("getInvoiceUploadCount", {});
-    if (data.success) updateUploadInvoiceBadge(data.count);
-  } catch (e) { /* badge is best-effort */ }
+  hydrateInvoiceCache();
+  if (invoiceStats) updateUploadInvoiceBadge(invoiceStats.waiting);   // instant, from the saved copy
+  backgroundInvoiceTick();                                            // refreshes quietly only if it is an hour old
 }
 
 // ---------------- UPLOAD INVOICES ----------------
 async function openUploadInvoices(force) {
   const alertEl = document.getElementById("alert-upinv");
   hideAlert(alertEl);
-  document.getElementById("upinv-count").textContent = "Loading...";
-  try {
-    await loadInvoiceBills(force);
-    buildUploadStatusFilter();
-    renderUploadInvoiceList();
-  } catch (e) {
-    document.getElementById("upinv-count").textContent = "";
-    showAlert(alertEl, "error", e.message && e.message !== "Failed to fetch" ? e.message : "Could not connect to server.");
-  }
+  const hadData = hydrateInvoiceCache();
+  if (hadData) { buildUploadStatusFilter(); renderUploadInvoiceList(); }
+  else document.getElementById("upinv-count").textContent = "Loading...";
+  renderInvoiceQueue();
+  await ensureInvoiceData(hadData, force, "upinv-count", alertEl);
 }
 
 function renderUploadInvoiceList() {
   if (!invoiceBills) return;
-  const statusF = document.getElementById("upinv-status-filter").value || "__waiting__";
+  const sel = document.getElementById("upinv-status-filter");
+  if (!sel.options.length) buildUploadStatusFilter();
+  const statusF = sel.value || "__waiting__";
   const rows = invoiceBills.filter(b =>
     (!selectedUploadVendor || b.vendor === selectedUploadVendor) &&
     (statusF === "__waiting__" ? billNeedsInvoice(b) : statusF === "__all__" ? true : b.mail === statusF));
-  const waiting = invoiceBills.filter(billNeedsInvoice).length;
+  const waitingLoaded = invoiceBills.filter(billNeedsInvoice).length;
+  const waitingTotal = invoiceStats ? invoiceStats.waiting : waitingLoaded;   // all bills, not just the loaded ones
+  const olderWaiting = Math.max(0, waitingTotal - waitingLoaded);
   const withoutFile = rows.filter(b => !b.fileId).length;
-  document.getElementById("upinv-count").textContent = statusF === "__waiting__"
-    ? (rows.length === 0 ? (selectedUploadVendor ? "No bills waiting for this vendor." : "All bills have invoices attached.")
-                         : rows.length + " bill(s) waiting for an invoice")
-    : rows.length + " bill(s) shown  |  " + withoutFile + " without invoice  |  " + waiting + " waiting in total";
+  const since = invoiceWindowFrom ? " (from " + isoToDisplayDate(invoiceWindowFrom) + ")" : "";
+  let countText;
+  if (statusF === "__waiting__") {
+    if (rows.length === 0) {
+      countText = selectedUploadVendor ? "No bills waiting for this vendor" + since + "."
+        : (olderWaiting > 0 ? "No bills waiting for an invoice" + since + ". " + olderWaiting + " older bill(s) are still waiting - use Load older bills."
+                            : "All bills have invoices attached.");
+    } else {
+      countText = rows.length + " bill(s) waiting for an invoice" + since + (olderWaiting > 0 ? "  |  " + waitingTotal + " waiting in total" : "");
+    }
+  } else {
+    countText = rows.length + " bill(s) shown  |  " + withoutFile + " without invoice  |  " + waitingTotal + " waiting in total";
+  }
+  document.getElementById("upinv-count").textContent = countText;
   const container = document.getElementById("upinv-list");
   container.innerHTML = "";
   rows.slice(0, 200).forEach(b => {
+    const job = invoiceJobFor(b.billId);
     const card = document.createElement("div");
     card.className = "task-card";
     card.style.cursor = "pointer";
@@ -2790,7 +3339,8 @@ function renderUploadInvoiceList() {
       '<div class="task-sub">Bill ' + escHtml(b.billNumber) + '  |  ' + escHtml(b.billDate) + '</div>' +
       '<div class="inv-row"><span class="inv-amount">' + formatINR(b.total) + '</span>' +
       '<span class="inv-chip ' + statusClass(b.mail) + '">' + escHtml(b.mail) + '</span></div>' +
-      (b.fileId ? '<div class="task-meta" style="margin-top:6px">&#128206; Invoice attached - tap to replace</div>' : '');
+      (job ? '<div class="inv-uploading" style="margin-top:6px">&#9203; ' + (job.status === "failed" ? "Upload failed - see above" : "Uploading invoice...") + '</div>'
+           : (b.fileId ? '<div class="task-meta" style="margin-top:6px">&#128206; Invoice attached - tap to replace</div>' : ''));
     container.appendChild(card);
   });
   if (rows.length > 200) {
@@ -2799,6 +3349,10 @@ function renderUploadInvoiceList() {
     more.textContent = "Showing first 200 - use search to narrow down.";
     container.appendChild(more);
   }
+  const moreBtn = document.getElementById("btn-upinv-more");
+  moreBtn.style.display = invoiceOlderCount > 0 ? "block" : "none";
+  moreBtn.disabled = false;
+  moreBtn.textContent = "Load older bills (" + invoiceOlderCount + " more)";
 }
 
 function buildUploadStatusFilter() {
@@ -2963,12 +3517,15 @@ function readFileAsDataUrl(file) {
   });
 }
 
-function loadImage(src) {
+// Resizes each photo (max 1600px long edge, JPEG ~0.7) and puts one per page
+// into a single PDF. Returns base64 (no data: prefix).
+function loadImageFromFile(file) {
   return new Promise((resolve, reject) => {
+    const url = URL.createObjectURL(file);          // no need to encode the whole photo as base64 first
     const img = new Image();
-    img.onload = () => resolve(img);
-    img.onerror = () => reject(new Error("Could not read one of the photos."));
-    img.src = src;
+    img.onload = () => resolve({ img: img, url: url });
+    img.onerror = () => { URL.revokeObjectURL(url); reject(new Error("Could not read one of the photos.")); };
+    img.src = url;
   });
 }
 
@@ -2978,7 +3535,8 @@ async function photosToPdfBase64(files) {
   const { jsPDF } = window.jspdf;
   let doc = null;
   for (const f of files) {
-    const img = await loadImage(await readFileAsDataUrl(f));
+    const loaded = await loadImageFromFile(f);
+    const img = loaded.img;
     const scale = Math.min(1, 1600 / Math.max(img.width, img.height));
     const w = Math.round(img.width * scale), h = Math.round(img.height * scale);
     const canvas = document.createElement("canvas");
@@ -2986,6 +3544,7 @@ async function photosToPdfBase64(files) {
     const ctx = canvas.getContext("2d");
     ctx.fillStyle = "#fff"; ctx.fillRect(0, 0, w, h);
     ctx.drawImage(img, 0, 0, w, h);
+    URL.revokeObjectURL(loaded.url);
     const jpeg = canvas.toDataURL("image/jpeg", 0.7);
     const orientation = w > h ? "l" : "p";
     if (!doc) doc = new jsPDF({ orientation: orientation, unit: "px", format: [w, h], hotfixes: ["px_scaling"] });
@@ -3001,6 +3560,7 @@ async function submitInvoiceUpload() {
   hideAlert(alertEl);
   if (!selectedUploadBill) return;
   if (!invoicePdfFile && !invoicePhotoFiles.length) { showAlert(alertEl, "error", "Please choose a PDF or take photos first."); return; }
+  const idleLabel = () => selectedUploadBill && selectedUploadBill.fileId ? "Replace Invoice" : "Upload Invoice";
 
   btn.disabled = true; btn.innerHTML = '<span class="spinner"></span>Preparing...';
   showBusyOverlay();
@@ -3011,51 +3571,40 @@ async function submitInvoiceUpload() {
       : await photosToPdfBase64(invoicePhotoFiles);
   } catch (e) {
     hideBusyOverlay();
-    btn.disabled = false; btn.textContent = "Upload Invoice";
+    btn.disabled = false; btn.textContent = idleLabel();
     showAlert(alertEl, "error", e.message || "Could not prepare the file.");
     return;
   }
   hideBusyOverlay();
   if (base64Pdf.length * 0.75 > INVOICE_MAX_BYTES) {
-    btn.disabled = false; btn.textContent = "Upload Invoice";
+    btn.disabled = false; btn.textContent = idleLabel();
     showAlert(alertEl, "error", "The PDF is larger than 15 MB. Use fewer photos or a smaller PDF.");
     return;
   }
 
-  btn.innerHTML = '<span class="spinner"></span>Uploading...';
+  // Save it on the device and upload in the background - the next bill can be started right away.
   try {
-    const data = await callApiWithProgress("uploadInvoice",
-      { username: currentUser, billId: selectedUploadBill.billId, base64Pdf: base64Pdf }, "Uploading invoice...", 90);
-    if (data.success) {
-      selectedUploadBill.fileId = data.fileId;
-      if (navigator.vibrate) navigator.vibrate([100, 50, 100]);
-      updateUploadInvoiceBadge((invoiceBills || []).filter(billNeedsInvoice).length);
-      showToast((data.replaced ? "Invoice replaced: " : "Invoice saved: ") + data.folderName + " / " + data.fileName);
-      backToUploadList();
-    } else {
-      showAlert(alertEl, "error", data.error || "Upload failed.");
-    }
+    await enqueueInvoiceUpload(selectedUploadBill, base64Pdf);
   } catch (e) {
-    showAlert(alertEl, "error", "Could not connect to server. Please try again.");
-  } finally {
-    btn.disabled = false; btn.textContent = selectedUploadBill && selectedUploadBill.fileId ? "Replace Invoice" : "Upload Invoice";
+    btn.disabled = false; btn.textContent = idleLabel();
+    showAlert(alertEl, "error", "Could not save the file on this device for uploading. Free some space and try again.");
+    return;
   }
+  btn.disabled = false; btn.textContent = idleLabel();
+  invoicePdfFile = null; invoicePhotoFiles = [];
+  showToast("Uploading in the background - you can carry on with the next bill.");
+  backToUploadList();
+  processInvoiceQueue();
 }
 
 // ---------------- INVOICE STATUS ----------------
 async function openInvoiceStatus(force) {
   const alertEl = document.getElementById("alert-invstat");
   hideAlert(alertEl);
-  document.getElementById("invstat-count").textContent = "Loading...";
-  try {
-    await loadInvoiceBills(force);
-    buildInvoiceStatusFilter();
-    renderInvoiceStatusList();
-    renderDrafterSummary();
-  } catch (e) {
-    document.getElementById("invstat-count").textContent = "";
-    showAlert(alertEl, "error", e.message && e.message !== "Failed to fetch" ? e.message : "Could not connect to server.");
-  }
+  const hadData = hydrateInvoiceCache();
+  if (hadData) { buildInvoiceStatusFilter(); renderInvoiceStatusList(); renderDrafterSummary(); }
+  else document.getElementById("invstat-count").textContent = "Loading...";
+  await ensureInvoiceData(hadData, force, "invstat-count", alertEl);
 }
 
 function buildInvoiceStatusFilter() {
@@ -3080,7 +3629,9 @@ function invoiceFilterMatch(b, f) {
 
 function renderInvoiceStatusList() {
   if (!invoiceBills) return;
-  const f = document.getElementById("invstat-filter").value;
+  const fsel = document.getElementById("invstat-filter");
+  if (!fsel.options.length) buildInvoiceStatusFilter();
+  const f = fsel.value;
   const q = document.getElementById("invstat-search").value.trim();
   const rows = invoiceBills.filter(b => invoiceFilterMatch(b, f) && billMatchesSearch(b, q));
   const total = rows.reduce((s, b) => s + b.total, 0);
@@ -3094,6 +3645,10 @@ function renderInvoiceStatusList() {
     more.textContent = "Showing first 200 - use search or the filter to narrow down.";
     container.appendChild(more);
   }
+  const moreBtn = document.getElementById("btn-invstat-more");
+  moreBtn.style.display = invoiceOlderCount > 0 ? "block" : "none";
+  moreBtn.disabled = false;
+  moreBtn.textContent = "Load older bills (" + invoiceOlderCount + " more)";
 }
 
 function buildInvoiceStatusCard(b) {
@@ -3120,28 +3675,34 @@ function buildInvoiceStatusCard(b) {
 
 // ---------------- DRAFT PAYMENT MAILS (runs the n8n workflow) ----------------
 // Same rule as the n8n "Prepare Bills" node: Mail = Pending AND invoice uploaded.
-function drafterReadyBills() { return (invoiceBills || []).filter(b => b.mail === "Pending" && b.fileId); }
+function drafterInfo() {
+  const st = invoiceStats;
+  if (st) return { count: st.drafterReady || 0, vendors: st.drafterVendors || 0, total: st.drafterTotal || 0, missing: st.pendingNoFile || 0 };
+  const ready = (invoiceBills || []).filter(b => b.mail === "Pending" && b.fileId);
+  return {
+    count: ready.length, vendors: new Set(ready.map(b => b.vendor)).size,
+    total: ready.reduce((a, b) => a + b.total, 0),
+    missing: (invoiceBills || []).filter(b => b.mail === "Pending" && !b.fileId).length
+  };
+}
 
 function renderDrafterSummary() {
   const summary = document.getElementById("drafter-summary");
   const btn = document.getElementById("btn-run-drafter");
   if (!invoiceBills) return;
-  const ready = drafterReadyBills();
-  const vendors = new Set(ready.map(b => b.vendor)).size;
-  const missing = invoiceBills.filter(b => b.mail === "Pending" && !b.fileId).length;
-  summary.innerHTML = ready.length
-    ? escHtml(ready.length + " Pending bill(s) from " + vendors + " vendor(s) ready - " + formatINR(ready.reduce((s, b) => s + b.total, 0)))
+  const info = drafterInfo();
+  summary.innerHTML = info.count
+    ? escHtml(info.count + " Pending bill(s) from " + info.vendors + " vendor(s) ready - " + formatINR(info.total))
     : "No Pending bills with an invoice attached.";
-  if (missing) summary.innerHTML += '<br><span class="inv-nofile">&#9888;&#65039; ' + missing + ' Pending bill(s) have no invoice yet and will be skipped.</span>';
-  btn.disabled = ready.length === 0;
-  btn.textContent = ready.length ? "Create " + vendors + " Gmail Draft(s)" : "Create Gmail Drafts";
+  if (info.missing) summary.innerHTML += '<br><span class="inv-nofile">&#9888;&#65039; ' + info.missing + ' Pending bill(s) have no invoice yet and will be skipped.</span>';
+  btn.disabled = info.count === 0;
+  btn.textContent = info.count ? "Create " + info.vendors + " Gmail Draft(s)" : "Create Gmail Drafts";
 }
 
 async function runPaymentDrafter() {
-  const ready = drafterReadyBills();
-  if (!ready.length) return;
-  const vendors = new Set(ready.map(b => b.vendor)).size;
-  if (!confirm("Create " + vendors + " Gmail draft(s) for " + ready.length + " Pending bill(s)?\n\nThese bills will be marked \"Approval Pending\".")) return;
+  const info = drafterInfo();
+  if (!info.count) return;
+  if (!confirm("Create " + info.vendors + " Gmail draft(s) for " + info.count + " Pending bill(s)?\n\nThese bills will be marked \"Approval Pending\".")) return;
 
   const alertEl = document.getElementById("alert-drafter");
   const btn = document.getElementById("btn-run-drafter");
@@ -3153,9 +3714,8 @@ async function runPaymentDrafter() {
     if (data.success) {
       showAlert(alertEl, data.timedOut ? "info" : "success", data.message);
       if (navigator.vibrate) navigator.vibrate([100, 50, 100]);
-      await loadInvoiceBills(true);   // pick up the new "Approval Pending" statuses
-      renderInvoiceStatusList();
-      renderDrafterSummary();
+      try { await refreshInvoiceBills({ force: true }); } catch (e) { /* the hourly refresh will catch up */ }  // pick up the new "Approval Pending" statuses
+      renderInvoiceScreens();
     } else {
       showAlert(alertEl, "error", data.error || "Could not create drafts.");
       btn.disabled = false; btn.textContent = "Create Gmail Drafts";
@@ -3178,12 +3738,15 @@ async function saveBillStatus(b, sel, btn) {
       { username: currentUser, billId: b.billId, newStatus: newStatus, expectedStatus: b.mail });
     if (data.success) {
       b.mail = data.status;
+      if (data.stats) invoiceStats = data.stats;     // totals for ALL bills, straight from the server
+      saveInvoiceCache();
       showToast(b.billNumber + " \u2192 " + data.status);
       renderInvoiceStatusList();
       renderDrafterSummary();
-      updateUploadInvoiceBadge(invoiceBills.filter(billNeedsInvoice).length);
+      updateUploadInvoiceBadge(invoiceWaitingCount());
+      if (!data.stats) refreshInvoiceBills({ noVersion: true }).then(changed => { if (changed) renderInvoiceScreens(); }).catch(() => {});
     } else {
-      if (data.conflict && data.currentStatus) { b.mail = data.currentStatus; renderInvoiceStatusList(); }
+      if (data.conflict && data.currentStatus) { b.mail = data.currentStatus; saveInvoiceCache(); renderInvoiceStatusList(); }
       showToast(data.error || "Could not save.");
     }
   } catch (e) {
@@ -3255,7 +3818,7 @@ async function runZohoSync(job, btn, alertEl) {
       const idx = zohoSyncJobs.findIndex(x => x.id === job.id);
       const newAlert = document.querySelectorAll("#zoho-sync-list .card .alert")[idx];
       if (newAlert) showAlert(newAlert, data.timedOut ? "info" : "success", data.message);
-      if (job.id === "purchase_bills") invoiceBillsLoadedAt = 0; // invoice screens reload fresh
+      if (job.id === "purchase_bills") { invoiceNeedsForce = true; invoiceBillsLoadedAt = 0; } // invoice screens reload fresh from the sheet
     } else {
       showAlert(alertEl, "error", data.error || "Sync failed.");
       btn.disabled = false; btn.textContent = "Run Now";
@@ -3297,6 +3860,7 @@ function initApp() {
 
 async function syncSessionWithServer() {
   if (!currentUser) return;
+  lastSessionSyncAt = Date.now();
   try {
     const data = await callApi("refreshSession", { username: currentUser });
     if (data.success) {
@@ -3320,7 +3884,7 @@ function startSessionWatcher() {
   sessionWatcherStarted = true;
   setInterval(() => {
     if (currentUser) syncSessionWithServer();
-  }, 60000); // re-check every 60 seconds while the app is open
+  }, 300000); // re-check access every 5 minutes while the app is open (and when returning to Home after a minute)
 }
 
 initApp();
