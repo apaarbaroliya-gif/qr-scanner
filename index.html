@@ -140,7 +140,6 @@
   .inv-amount { font-size: 15px; font-weight:700; }
   .inv-file-link { font-size: 12px; color: var(--accent); text-decoration: none; }
   .inv-nofile { font-size: 12px; color: var(--warning); }
-  .inv-uploading { font-size: 12px; color: #79c0ff; }
   .inv-status-row { display:flex; gap:8px; margin-top: 10px; }
   .inv-status-row select { flex:1; padding: 10px 12px; }
   .inv-status-row .btn { width:auto; margin:0; padding: 10px 16px; }
@@ -551,13 +550,35 @@
       <div class="search-dropdown" id="upinv-vendor-dropdown"></div>
     </div>
     <label>Status</label>
-    <select id="upinv-status-filter" onchange="renderUploadInvoiceList()"></select>
+    <select id="upinv-status" onchange="onInvoiceFilterChange('upload')"></select>
+    <label>Invoice</label>
+    <select id="upinv-invoice" onchange="onInvoiceFilterChange('upload')">
+      <option value="">Any (uploaded or not)</option>
+      <option value="missing">Not uploaded</option>
+      <option value="uploaded">Uploaded</option>
+    </select>
+    <label>Dates</label>
+    <select id="upinv-range" onchange="onInvoiceFilterChange('upload')">
+      <option value="7">Last 7 days</option>
+      <option value="30">Last 30 days</option>
+      <option value="90">Last 90 days</option>
+      <option value="all">All dates</option>
+      <option value="custom">Custom range...</option>
+    </select>
+    <div id="upinv-custom" style="display:none;gap:10px;margin-top:8px">
+      <div style="flex:1"><label style="margin-top:0">From</label><input type="date" id="upinv-from" onchange="onInvoiceFilterChange('upload')"></div>
+      <div style="flex:1"><label style="margin-top:0">To</label><input type="date" id="upinv-to" onchange="onInvoiceFilterChange('upload')"></div>
+    </div>
+    <div style="display:flex;gap:10px;margin-top:12px">
+      <button class="btn btn-primary" id="upinv-load" style="flex:2;margin-top:0" onclick="loadInvoiceView('upload')">Load</button>
+      <button class="btn btn-outline" style="flex:1;margin-top:0" onclick="resetInvoiceFilters('upload')">Reset</button>
+    </div>
+    <div class="task-count-text" id="upinv-hint" style="color:var(--warning);margin-top:6px"></div>
     <div class="task-count-text" id="upinv-count"></div>
     <div class="task-count-text" id="upinv-fresh" style="margin-top:2px;font-size:11px"></div>
     <div class="alert" id="alert-upinv"></div>
-    <div id="upinv-queue"></div>
     <div id="upinv-list"></div>
-    <button class="btn btn-outline" id="btn-upinv-more" style="display:none;margin-top:10px" onclick="loadOlderInvoiceBills(this)">Load older bills</button>
+    <button class="btn btn-outline" id="btn-upinv-more" style="display:none;margin-top:10px" onclick="loadInvoiceView('upload', { more: true })">Load more</button>
   </div>
 
   <!-- SCREEN: UPLOAD INVOICES - upload form for one bill -->
@@ -607,13 +628,39 @@
       <button class="btn btn-primary" id="btn-run-drafter" style="margin-top:12px" onclick="runPaymentDrafter()" disabled>Create Gmail Drafts</button>
       <div class="alert" id="alert-drafter"></div>
     </div>
-    <select id="invstat-filter" onchange="renderInvoiceStatusList()"></select>
-    <input type="text" id="invstat-search" style="margin-top:10px" placeholder="Search vendor or bill number..." oninput="renderInvoiceStatusList()">
+    <label>Status</label>
+    <select id="invstat-status" onchange="onInvoiceFilterChange('status')"></select>
+    <label>Invoice</label>
+    <select id="invstat-invoice" onchange="onInvoiceFilterChange('status')">
+      <option value="">Any (uploaded or not)</option>
+      <option value="missing">Not uploaded</option>
+      <option value="uploaded">Uploaded</option>
+    </select>
+    <label>Dates</label>
+    <select id="invstat-range" onchange="onInvoiceFilterChange('status')">
+      <option value="7">Last 7 days</option>
+      <option value="30">Last 30 days</option>
+      <option value="90">Last 90 days</option>
+      <option value="all">All dates</option>
+      <option value="custom">Custom range...</option>
+    </select>
+    <div id="invstat-custom" style="display:none;gap:10px;margin-top:8px">
+      <div style="flex:1"><label style="margin-top:0">From</label><input type="date" id="invstat-from" onchange="onInvoiceFilterChange('status')"></div>
+      <div style="flex:1"><label style="margin-top:0">To</label><input type="date" id="invstat-to" onchange="onInvoiceFilterChange('status')"></div>
+    </div>
+    <label>Search</label>
+    <input type="text" id="invstat-search" placeholder="Vendor or bill number..." oninput="onInvoiceFilterChange('status')"
+      onkeydown="if (event.key === 'Enter') loadInvoiceView('status')">
+    <div style="display:flex;gap:10px;margin-top:12px">
+      <button class="btn btn-primary" id="invstat-load" style="flex:2;margin-top:0" onclick="loadInvoiceView('status')">Load</button>
+      <button class="btn btn-outline" style="flex:1;margin-top:0" onclick="resetInvoiceFilters('status')">Reset</button>
+    </div>
+    <div class="task-count-text" id="invstat-hint" style="color:var(--warning);margin-top:6px"></div>
     <div class="task-count-text" id="invstat-count"></div>
     <div class="task-count-text" id="invstat-fresh" style="margin-top:2px;font-size:11px"></div>
     <div class="alert" id="alert-invstat"></div>
     <div id="invstat-list"></div>
-    <button class="btn btn-outline" id="btn-invstat-more" style="display:none;margin-top:10px" onclick="loadOlderInvoiceBills(this)">Load older bills</button>
+    <button class="btn btn-outline" id="btn-invstat-more" style="display:none;margin-top:10px" onclick="loadInvoiceView('status', { more: true })">Load more</button>
   </div>
 
 </div>
@@ -1082,17 +1129,10 @@ async function openModule(mod) {
     resetPdiViewerScreen();
     showScreen("screen-pdi-viewer");
   } else if (mod === "Upload Invoices") {
-    selectedUploadVendor = "";
-    document.getElementById("upinv-vendor-search").value = "";
-    document.getElementById("upinv-vendor-clear").classList.remove("show");
-    document.getElementById("upinv-status-filter").value = "__waiting__";
-    document.getElementById("upinv-list").innerHTML = "";
     showScreen("screen-upload-invoices");
-    await openUploadInvoices(false);   // opens from the saved copy; refreshes quietly if it is an hour old
+    await openUploadInvoices(false);   // shows the last results at once; refreshes quietly if they are an hour old
   } else if (mod === "Invoice Status") {
-    document.getElementById("invstat-search").value = "";
     hideAlert(document.getElementById("alert-drafter"));
-    document.getElementById("invstat-list").innerHTML = "";
     showScreen("screen-invoice-status");
     await openInvoiceStatus(false);
   } else if (mod === "Zoho Sync") {
@@ -2835,438 +2875,394 @@ function photoImgHtml(p, extraClass) {
 // (Purchase Bills tab of the Zoho Report sheet; Mail column = status)
 // ============================================================
 //
-// HOW IT STAYS FAST
-//  - The server keeps a ready-made copy of all bills (rebuilt every hour in the
-//    background), so a request never scans the whole sheet.
-//  - Only the last 7 days of bills are downloaded; "Load older bills" adds 30 days
-//    at a time. Totals (badge, payment-draft summary) always cover ALL bills.
-//  - Everything fetched is saved on this device: screens open instantly from the
-//    saved copy and refresh quietly in the background (at most once an hour, or
-//    with the Refresh button).
-//  - Invoice uploads go into a background queue, so the next bill can be started
-//    straight away.
-let invoiceBills = null;          // bills currently loaded (a date window, newest first); null = nothing yet
+// HOW IT STAYS FAST AND LIGHT
+//  - The server keeps a ready-made copy of all bills (rebuilt every hour in the background).
+//  - Both screens load ONLY what the filters say (vendor, status, invoice uploaded or not,
+//    search, date range), 50 at a time. "Load more" always continues the filters that were
+//    last loaded. The last 7 days load automatically the first time a screen opens.
+//  - Results are saved on this device: a screen opens instantly and refreshes quietly when
+//    they are an hour old (or with the Refresh button).
+//  - Invoice FILES are never loaded here - only bill details and whether an invoice is
+//    uploaded. A PDF opens from Drive only when "View invoice" is tapped, and one is
+//    uploaded only when "Upload Invoice" is pressed.
 let invoiceStats = null;          // totals for ALL bills, from the server (badge + payment-draft summary)
-let invoiceVersion = "";          // server snapshot version the loaded bills belong to
-let invoiceWindowFrom = "";       // oldest date (yyyy-mm-dd) the loaded bills reach back to
-let invoiceOlderCount = 0;        // how many older bills are still on the server
-let invoiceBillsLoadedAt = 0;     // when the app last checked with the server
+let invoiceStatsAt = 0;
+let invoiceVendors = [];          // every vendor with how many of its bills wait for an invoice
+let invoiceVendorsAt = 0;
 let invoiceStatuses = [];
 let invoiceUploadSkipStatuses = [];
-let invoiceNeedsForce = false;    // next refresh makes the server rebuild from the sheet (e.g. after a Zoho sync)
-let invoiceRefreshPromise = null;
+let invoiceNeedsForce = false;    // next load makes the server rebuild from the sheet (e.g. after a Zoho sync)
 let selectedUploadBill = null;
-let selectedUploadVendor = "";    // "" = all vendors
+let selectedUploadVendor = "";    // "" = all vendors (Upload screen filter, not applied until Load)
 let invoicePdfFile = null;        // a chosen PDF (File)
 let invoicePhotoFiles = [];       // chosen photos (File[]), merged into one PDF on upload
 const INVOICE_MAX_BYTES = 15 * 1024 * 1024;
-const INVOICE_CACHE_KEY = "wwa_invoice_cache_v1";
-const INVOICE_REFRESH_MS = 60 * 60 * 1000;   // background refresh: at most once an hour
-const INVOICE_FIRST_DAYS = 7;                // first load = the last 7 days
-const INVOICE_MORE_DAYS = 30;                // each "Load older bills" adds 30 days
+const INVOICE_CACHE_KEY = "wwa_invoice_views_v2";
+const INVOICE_REFRESH_MS = 60 * 60 * 1000;   // saved results / totals are refreshed quietly after an hour
+const INVOICE_PAGE = 50;                     // bills per load
+const INVOICE_REFRESH_MAX = 300;             // a quiet refresh re-reads at most this many already-loaded bills
+const INVOICE_SKIP_FALLBACK = ["Done", "Machine", "Payment Done"];
+const INVOICE_VIEWS = { upload: newInvoiceView("upload"), status: newInvoiceView("status") };
 
 function formatINR(n) {
   return "\u20B9" + Number(n || 0).toLocaleString("en-IN", { minimumFractionDigits: 2, maximumFractionDigits: 2 });
 }
 function statusClass(s) { return "s-" + String(s || "").toLowerCase().replace(/\s+/g, "-"); }
 function driveViewUrl(fileId) { return "https://drive.google.com/file/d/" + encodeURIComponent(fileId) + "/view"; }
-function billNeedsInvoice(b) { return !b.fileId && invoiceUploadSkipStatuses.indexOf(b.mail) === -1; }
-function billMatchesSearch(b, q) {
+function billNeedsInvoice(b) { return !b.fileId && (invoiceUploadSkipStatuses.length ? invoiceUploadSkipStatuses : INVOICE_SKIP_FALLBACK).indexOf(b.mail) === -1; }
+// ---------- filters: what the user chose = exactly what gets loaded ----------
+const INVOICE_STATUS_FALLBACK = ["Pending", "Approval Pending", "Approved", "Issue Raised", "Payment Done", "Zaggle", "Hold", "Check", "Done", "Machine"];
+function invoiceStatusList() { return invoiceStatuses.length ? invoiceStatuses : INVOICE_STATUS_FALLBACK; }
+function invoiceCtl(kind) { return kind === "upload" ? "upinv" : "invstat"; }
+
+function defaultInvoiceQuery(kind) {
+  return { vendor: "", status: kind === "upload" ? "__waiting__" : "Pending", invoice: "", range: "7", from: "", to: "", search: "" };
+}
+function newInvoiceView(kind) {
+  return {
+    kind: kind,
+    query: defaultInvoiceQuery(kind),   // what the filter boxes on screen say
+    applied: null,                      // the filters that produced the bills below (Load more continues THESE)
+    bills: null,                        // loaded bills, newest first; null = nothing loaded yet
+    total: 0, remaining: 0, hasMore: false, cursor: "",
+    loadedAt: 0, version: "", seq: 0
+  };
+}
+
+// What is sent to the server for a set of filters.
+function invoiceQueryParams(q) {
+  const p = { vendor: q.vendor || "", status: q.status === "__all__" ? "" : (q.status || ""), invoice: q.invoice || "", search: q.search || "" };
+  if (q.range === "custom") { p.dateFrom = q.from || ""; p.dateTo = q.to || ""; }
+  else if (q.range !== "all") p.days = parseInt(q.range, 10) || 7;
+  return p;
+}
+function invoiceQueryKey(q) {
+  return q ? [q.vendor, q.status, q.invoice, q.range, q.range === "custom" ? q.from : "", q.range === "custom" ? q.to : "", q.search].join("|") : "";
+}
+function invoiceRangeLabel(q) {
+  if (!q) return "";
+  if (q.range === "all") return "all dates";
+  if (q.range === "custom") return (q.from ? isoToDisplayDate(q.from) : "the start") + " to " + (q.to ? isoToDisplayDate(q.to) : "today");
+  return "last " + q.range + " days";
+}
+// Same rules as the server, used so a bill that no longer matches (e.g. its invoice was just
+// uploaded while looking at "waiting for invoice") leaves the list at once.
+function invoiceMatchesQuery(b, q) {
   if (!q) return true;
-  q = q.toLowerCase();
-  return b.vendor.toLowerCase().includes(q) || b.billNumber.toLowerCase().includes(q);
+  if (q.vendor && String(b.vendor).toLowerCase() !== q.vendor.toLowerCase()) return false;
+  if (q.invoice === "uploaded" && !b.fileId) return false;
+  if (q.invoice === "missing" && b.fileId) return false;
+  if (q.search) {
+    const s = q.search.toLowerCase();
+    if (String(b.vendor).toLowerCase().indexOf(s) === -1 && String(b.billNumber).toLowerCase().indexOf(s) === -1) return false;
+  }
+  if (q.status === "__waiting__") return billNeedsInvoice(b);
+  if (q.status === "__open__") return b.mail !== "Payment Done" && b.mail !== "Done";
+  if (q.status && q.status !== "__all__") return b.mail === q.status;
+  return true;
 }
-
-// ---------- the saved copy on this device ----------
-function saveInvoiceCache() {
-  try {
-    localStorage.setItem(INVOICE_CACHE_KEY, JSON.stringify({
-      bills: invoiceBills, stats: invoiceStats, version: invoiceVersion, windowFrom: invoiceWindowFrom,
-      olderCount: invoiceOlderCount, loadedAt: invoiceBillsLoadedAt, statuses: invoiceStatuses, skip: invoiceUploadSkipStatuses
-    }));
-  } catch (e) { /* storage full - the app just keeps working from memory */ }
+function visibleInvoiceBills(v) { return (v.bills || []).filter(b => invoiceMatchesQuery(b, v.applied)); }
+function localIsoDate(d) {
+  return d.getFullYear() + "-" + String(d.getMonth() + 1).padStart(2, "0") + "-" + String(d.getDate()).padStart(2, "0");
 }
-
-// Loads the saved copy into memory (once). Returns true if there is something to show.
-function hydrateInvoiceCache() {
-  if (invoiceBills) return true;
-  try {
-    const raw = localStorage.getItem(INVOICE_CACHE_KEY);
-    if (!raw) return false;
-    const c = JSON.parse(raw);
-    if (!c || !Array.isArray(c.bills)) return false;
-    invoiceBills = c.bills;
-    invoiceStats = c.stats || null;
-    invoiceVersion = c.version || "";
-    invoiceWindowFrom = c.windowFrom || "";
-    invoiceOlderCount = c.olderCount || 0;
-    invoiceBillsLoadedAt = c.loadedAt || 0;
-    invoiceStatuses = c.statuses || [];
-    invoiceUploadSkipStatuses = c.skip || [];
-    return true;
-  } catch (e) { return false; }
+function isoToDisplayDate(iso) {
+  const p = String(iso || "").split("-");
+  return p.length === 3 ? p[2] + "-" + p[1] + "-" + p[0] : String(iso || "");
 }
-
-function clearInvoiceCache() {
-  invoiceBills = null; invoiceStats = null; invoiceVersion = ""; invoiceWindowFrom = "";
-  invoiceOlderCount = 0; invoiceBillsLoadedAt = 0;
-  try { localStorage.removeItem(INVOICE_CACHE_KEY); } catch (e) {}
-}
-
-function invoiceDataIsStale() {
-  return !invoiceBills || (Date.now() - invoiceBillsLoadedAt) > (INVOICE_REFRESH_MS - 60000);
-}
-
-function invoiceWaitingCount() {
-  return invoiceStats ? invoiceStats.waiting : (invoiceBills || []).filter(billNeedsInvoice).length;
-}
-
 function invoiceErrorMessage(e) {
   if (e && e.name === "SyntaxError") return "The server sent an unreadable reply (it may be busy or over its daily limit). Please try again in a minute.";
   return e && e.message && e.message !== "Failed to fetch" ? e.message : "Could not connect to server.";
 }
 
-function isoToDisplayDate(iso) {
-  const p = String(iso || "").split("-");
-  return p.length === 3 ? p[2] + "-" + p[1] + "-" + p[0] : String(iso || "");
+// ---------- the filter boxes on screen ----------
+function buildInvoiceStatusSelect(kind) {
+  const sel = document.getElementById(invoiceCtl(kind) + "-status");
+  const keep = INVOICE_VIEWS[kind].query.status;
+  let opts;
+  if (kind === "upload") {
+    opts = [["__waiting__", "Waiting for invoice"], ["__all__", "All statuses"]].concat(invoiceStatusList().map(s => [s, s]));
+  } else {
+    opts = [["Pending", "Pending"], ["__open__", "All except Payment Done / Done"], ["__all__", "All bills"]]
+      .concat(invoiceStatusList().filter(s => s !== "Pending").map(s => [s, s]));
+  }
+  sel.innerHTML = "";
+  opts.forEach(([val, text]) => { const o = document.createElement("option"); o.value = val; o.textContent = text; sel.appendChild(o); });
+  sel.value = opts.some(o => o[0] === keep) ? keep : opts[0][0];
 }
 
-// ---------- getting data from the server ----------
+function readInvoiceControls(kind) {
+  const p = invoiceCtl(kind);
+  return {
+    vendor: kind === "upload" ? selectedUploadVendor : "",
+    status: document.getElementById(p + "-status").value || (kind === "upload" ? "__waiting__" : "Pending"),
+    invoice: document.getElementById(p + "-invoice").value,
+    range: document.getElementById(p + "-range").value || "7",
+    from: document.getElementById(p + "-from").value,
+    to: document.getElementById(p + "-to").value,
+    search: kind === "status" ? document.getElementById("invstat-search").value.trim() : ""
+  };
+}
 
-// Puts a server reply into memory + the saved copy. Returns true if the bills changed.
-function applyInvoiceData(data, append) {
-  if (data.notModified) {                       // nothing new on the server - just note that we checked
-    invoiceBillsLoadedAt = Date.now();
-    if (data.stats) invoiceStats = data.stats;
-    saveInvoiceCache();
-    updateUploadInvoiceBadge(invoiceWaitingCount());
-    return false;
+function writeInvoiceControls(kind) {
+  const p = invoiceCtl(kind), q = INVOICE_VIEWS[kind].query;
+  document.getElementById(p + "-status").value = q.status;
+  document.getElementById(p + "-invoice").value = q.invoice;
+  document.getElementById(p + "-range").value = q.range;
+  document.getElementById(p + "-from").value = q.from;
+  document.getElementById(p + "-to").value = q.to;
+  document.getElementById(p + "-custom").style.display = q.range === "custom" ? "flex" : "none";
+  if (kind === "upload") {
+    selectedUploadVendor = q.vendor;
+    document.getElementById("upinv-vendor-search").value = q.vendor;
+    document.getElementById("upinv-vendor-clear").classList.toggle("show", !!q.vendor);
+  } else {
+    document.getElementById("invstat-search").value = q.search;
   }
-  invoiceBills = append ? (invoiceBills || []).concat(data.bills || []) : (data.bills || []);
+  updateInvoiceHint(kind);
+}
+
+// Called whenever a filter box changes. Nothing is loaded until "Load" is pressed.
+function onInvoiceFilterChange(kind) {
+  const p = invoiceCtl(kind);
+  const custom = document.getElementById(p + "-custom");
+  if (document.getElementById(p + "-range").value === "custom") {
+    custom.style.display = "flex";
+    const f = document.getElementById(p + "-from"), t = document.getElementById(p + "-to");
+    if (!f.value && !t.value) {                       // first time on "Custom range": start with the last 7 days
+      const now = new Date();
+      f.value = localIsoDate(new Date(now.getTime() - 7 * 86400000));
+      t.value = localIsoDate(now);
+    }
+  } else {
+    custom.style.display = "none";
+  }
+  INVOICE_VIEWS[kind].query = readInvoiceControls(kind);
+  updateInvoiceHint(kind);
+}
+
+function updateInvoiceHint(kind) {
+  const v = INVOICE_VIEWS[kind];
+  const hint = document.getElementById(invoiceCtl(kind) + "-hint");
+  if (!hint) return;
+  hint.textContent = (v.applied && invoiceQueryKey(v.query) !== invoiceQueryKey(v.applied)) ? "Filters changed - press Load to apply them." : "";
+}
+
+function resetInvoiceFilters(kind) {
+  INVOICE_VIEWS[kind].query = defaultInvoiceQuery(kind);
+  writeInvoiceControls(kind);
+  loadInvoiceView(kind);
+}
+
+// ---------- the saved copy on this device ----------
+let invoiceCacheLoaded = false;
+function saveInvoiceCache() {
+  try {
+    const views = {};
+    ["upload", "status"].forEach(k => {
+      const v = INVOICE_VIEWS[k];
+      views[k] = { query: v.query, applied: v.applied, bills: v.bills, total: v.total, remaining: v.remaining, hasMore: v.hasMore, cursor: v.cursor, loadedAt: v.loadedAt, version: v.version };
+    });
+    localStorage.setItem(INVOICE_CACHE_KEY, JSON.stringify({
+      views: views, stats: invoiceStats, statsAt: invoiceStatsAt, vendors: invoiceVendors, vendorsAt: invoiceVendorsAt,
+      statuses: invoiceStatuses, skip: invoiceUploadSkipStatuses
+    }));
+  } catch (e) { /* storage full - the app just keeps working from memory */ }
+}
+
+// Loads the saved copy into memory (once per app start).
+function hydrateInvoiceCache() {
+  if (invoiceCacheLoaded) return;
+  invoiceCacheLoaded = true;
+  try { localStorage.removeItem("wwa_invoice_cache_v1"); } catch (e) {}      // older, date-window format
+  try {
+    const raw = localStorage.getItem(INVOICE_CACHE_KEY);
+    if (!raw) return;
+    const c = JSON.parse(raw);
+    ["upload", "status"].forEach(k => {
+      const s = c.views && c.views[k];
+      if (!s) return;
+      const v = INVOICE_VIEWS[k];
+      if (s.query) v.query = Object.assign(defaultInvoiceQuery(k), s.query);
+      v.applied = s.applied || null;
+      v.bills = Array.isArray(s.bills) ? s.bills : null;
+      v.total = s.total || 0; v.remaining = s.remaining || 0; v.hasMore = !!s.hasMore; v.cursor = s.cursor || "";
+      v.loadedAt = s.loadedAt || 0; v.version = s.version || "";
+    });
+    invoiceStats = c.stats || null; invoiceStatsAt = c.statsAt || 0;
+    invoiceVendors = c.vendors || []; invoiceVendorsAt = c.vendorsAt || 0;
+    invoiceStatuses = c.statuses || []; invoiceUploadSkipStatuses = c.skip || [];
+  } catch (e) { /* unreadable saved copy - start clean */ }
+}
+
+function clearInvoiceCache() {
+  INVOICE_VIEWS.upload = newInvoiceView("upload");
+  INVOICE_VIEWS.status = newInvoiceView("status");
+  invoiceStats = null; invoiceStatsAt = 0; invoiceVendors = []; invoiceVendorsAt = 0;
+  invoiceCacheLoaded = false;
+  try { localStorage.removeItem(INVOICE_CACHE_KEY); } catch (e) {}
+}
+
+function setInvoiceStats(stats) {
+  invoiceStats = stats;
+  invoiceStatsAt = Date.now();
+  updateUploadInvoiceBadge(stats.waiting);
+}
+
+// ---------- getting bills from the server ----------
+
+// Puts a server reply into the view. Returns true if the bills on screen changed.
+function applyInvoiceReply(v, data, opts, q) {
+  if (data.stats) setInvoiceStats(data.stats);
+  if (data.notModified) { v.loadedAt = Date.now(); return false; }
   if (data.statuses && data.statuses.length) invoiceStatuses = data.statuses;
   if (data.uploadSkipStatuses) invoiceUploadSkipStatuses = data.uploadSkipStatuses;
-  if (data.stats) invoiceStats = data.stats;
-  if (data.windowFrom) invoiceWindowFrom = data.windowFrom;
-  invoiceOlderCount = data.olderCount || 0;
-  if (!append) invoiceVersion = data.version || "";
-  invoiceBillsLoadedAt = Date.now();
-  saveInvoiceCache();
-  updateUploadInvoiceBadge(invoiceWaitingCount());
+  if (data.vendors) { invoiceVendors = data.vendors; invoiceVendorsAt = Date.now(); }
+  if (opts.more) {
+    const have = new Set((v.bills || []).map(b => b.billId));
+    v.bills = (v.bills || []).concat((data.bills || []).filter(b => !have.has(b.billId)));
+  } else {
+    v.bills = data.bills || [];
+    v.applied = Object.assign({}, q);
+    v.version = data.version || "";
+  }
+  v.total = data.total || 0; v.remaining = data.remaining || 0; v.hasMore = !!data.hasMore; v.cursor = data.nextCursor || "";
+  v.loadedAt = Date.now();
   return true;
 }
 
-// Refreshes what is already loaded (same date reach). The first ever load asks for the last 7 days.
-// opts.force: make the server rebuild its snapshot from the sheet first (Refresh button).
-// opts.noVersion: always return the data, even if the server says nothing changed.
-// Several callers at once share one request. Resolves true if the bills changed.
-function refreshInvoiceBills(opts) {
-  opts = opts || {};
-  if (invoiceRefreshPromise) return invoiceRefreshPromise;
-  const payload = {};
-  if (invoiceBills && invoiceWindowFrom) {
-    payload.from = invoiceWindowFrom;
-    if (!opts.noVersion && invoiceVersion) payload.knownVersion = invoiceVersion;
-  } else {
-    payload.days = INVOICE_FIRST_DAYS;
+function setInvoiceBusy(kind, busy, opts) {
+  const p = invoiceCtl(kind);
+  if (opts && opts.more) {
+    const more = document.getElementById("btn-" + p + "-more");
+    if (more) { more.disabled = busy; if (busy) more.innerHTML = '<span class="spinner"></span>Loading...'; }
+    return;
   }
-  if (opts.force || invoiceNeedsForce) { payload.force = true; delete payload.knownVersion; }
-  invoiceRefreshPromise = (async () => {
-    try {
-      const data = await callApi("getPurchaseBills", payload);
-      if (!data || !data.success) {
-        throw new Error((data && data.error) || ("Unexpected reply from the server: " + String(JSON.stringify(data)).slice(0, 140)));
-      }
-      invoiceNeedsForce = false;
-      return applyInvoiceData(data, false);
-    } finally {
-      invoiceRefreshPromise = null;
-    }
-  })();
-  return invoiceRefreshPromise;
+  const btn = document.getElementById(p + "-load");
+  if (btn) { btn.disabled = busy; btn.innerHTML = busy ? '<span class="spinner"></span>Loading...' : "Load"; }
 }
 
-// "Load older bills": fetches the next 30 days before what is loaded and adds them to the list.
-async function loadOlderInvoiceBills(btn) {
-  if (!invoiceWindowFrom) return;
-  if (btn) { btn.disabled = true; btn.innerHTML = '<span class="spinner"></span>Loading...'; }
-  try {
-    const prevVersion = invoiceVersion;
-    const data = await callApi("getPurchaseBills", { to: invoiceWindowFrom, days: INVOICE_MORE_DAYS });
-    if (!data || !data.success) throw new Error((data && data.error) || "Could not load older bills.");
-    applyInvoiceData(data, true);
-    renderInvoiceScreens();
-    // the server's data changed while we were paging back: reload what we hold so every part is from the same moment
-    if (prevVersion && data.version && data.version !== prevVersion) {
-      refreshInvoiceBills({ noVersion: true }).then(changed => { if (changed) renderInvoiceScreens(); }).catch(() => {});
-    }
-  } catch (e) {
-    showToast(invoiceErrorMessage(e));
-    renderInvoiceScreens();
-  }
-}
-
-// ---------- showing it ----------
-function invoiceFreshnessText() {
-  if (!invoiceBillsLoadedAt) return "";
-  const d = new Date(invoiceBillsLoadedAt);
+function invoiceFreshnessText(v) {
+  if (!v || !v.loadedAt) return "";
+  const d = new Date(v.loadedAt);
   const hhmm = String(d.getHours()).padStart(2, "0") + ":" + String(d.getMinutes()).padStart(2, "0");
-  return "Updated " + hhmm + (invoiceWindowFrom ? "  |  bills from " + isoToDisplayDate(invoiceWindowFrom) : "");
+  return "Updated " + hhmm + "  |  " + invoiceRangeLabel(v.applied);
+}
+function setInvoiceFreshness(kind, text) {
+  const el = document.getElementById(invoiceCtl(kind) + "-fresh");
+  if (el) el.textContent = text;
 }
 
-function setInvoiceFreshness(text) {
-  ["upinv-fresh", "invstat-fresh"].forEach(id => { const el = document.getElementById(id); if (el) el.textContent = text; });
+function renderInvoiceView(kind) {
+  if (kind === "upload") renderUploadInvoiceList();
+  else { renderInvoiceStatusList(); renderDrafterSummary(); }
 }
+function renderInvoiceScreens() { renderInvoiceView("upload"); renderInvoiceView("status"); }
 
-function renderInvoiceScreens() {
-  if (!invoiceBills) return;
-  renderUploadInvoiceList();
-  renderInvoiceStatusList();
-  renderDrafterSummary();
-  renderInvoiceQueue();
-  setInvoiceFreshness(invoiceFreshnessText());
-}
+// opts.more     next page of the filters that are applied (never of unsaved changes)
+// opts.refresh  re-run the applied filters, keeping as many bills as are already loaded
+// opts.force    make the server rebuild from the sheet first   opts.silent  no spinner, no error banner
+async function loadInvoiceView(kind, opts) {
+  opts = opts || {};
+  hydrateInvoiceCache();
+  const v = INVOICE_VIEWS[kind];
+  const alertEl = document.getElementById(kind === "upload" ? "alert-upinv" : "alert-invstat");
+  const brandNew = !opts.more && !opts.refresh;
+  if (brandNew) v.query = readInvoiceControls(kind);          // a plain Load uses what the boxes say now
+  const q = brandNew ? v.query : v.applied;
+  if (!q) return;
+  if (q.range === "custom" && q.from && q.to && q.from > q.to) { showToast("The From date is after the To date."); return; }
 
-// Opens a screen from the saved copy straight away, and only waits for the server
-// when there is nothing saved yet (or the Refresh button asked for fresh data).
-async function ensureInvoiceData(hadData, force, countId, alertEl) {
-  if (hadData && !force && !invoiceDataIsStale()) { setInvoiceFreshness(invoiceFreshnessText()); return; }
-  setInvoiceFreshness(hadData ? "Updating..." : "");
-  const run = refreshInvoiceBills({ force: !!force });
-  if (hadData && !force) {                       // saved data is on screen: refresh quietly behind it
-    run.then(changed => { if (changed) renderInvoiceScreens(); else setInvoiceFreshness(invoiceFreshnessText()); })
-       .catch(() => { setInvoiceFreshness("Couldn't reach the server - showing saved data.  " + invoiceFreshnessText()); });
-    return;
+  const payload = Object.assign({ limit: INVOICE_PAGE }, invoiceQueryParams(q));
+  if (opts.more) payload.after = v.cursor;
+  if (opts.refresh) {
+    payload.limit = Math.min(Math.max((v.bills || []).length, INVOICE_PAGE), INVOICE_REFRESH_MAX);
+    if (!opts.force && !invoiceNeedsForce && v.version) payload.knownVersion = v.version;   // nothing new -> tiny reply
   }
+  if (opts.force || invoiceNeedsForce) payload.force = true;
+  if (!invoiceVendors.length || Date.now() - invoiceVendorsAt > INVOICE_REFRESH_MS) payload.vendors = true;
+
+  const seq = ++v.seq;                                        // a newer request makes this one's reply obsolete
+  if (opts.silent) setInvoiceFreshness(kind, "Updating...");
+  else { hideAlert(alertEl); setInvoiceBusy(kind, true, opts); }
   try {
-    await run;
-    renderInvoiceScreens();
+    const data = await callApi("getPurchaseBills", payload);
+    if (!data || !data.success) throw new Error((data && data.error) || ("Unexpected reply from the server: " + String(JSON.stringify(data)).slice(0, 140)));
+    if (seq !== v.seq) return;
+    invoiceNeedsForce = false;
+    const changed = applyInvoiceReply(v, data, opts, q);
+    saveInvoiceCache();
+    if (changed) { buildInvoiceStatusSelect(kind); writeInvoiceControls(kind); renderInvoiceView(kind); }
+    else setInvoiceFreshness(kind, invoiceFreshnessText(v));
+    if (kind === "status") renderDrafterSummary();
   } catch (e) {
-    document.getElementById(countId).textContent = "";
-    showAlert(alertEl, "error", invoiceErrorMessage(e));
-    if (hadData) setInvoiceFreshness("Couldn't reach the server - showing saved data.  " + invoiceFreshnessText());
-  }
-}
-
-// ---------- background upload queue ----------
-// A chosen invoice is saved on the device first and uploaded in the background,
-// so the next bill can be started straight away. Survives closing the app.
-let invoiceQueueMeta = [];            // mirror of the queue's small records (no file data)
-let invoiceQueueSig = "";
-let invoiceQueueRunning = false;
-let invoiceQueueBooted = false;
-let invoiceQueueRetryTimer = null;
-let invQueueDbPromise = null;
-let invQueueMemory = null;            // only used if IndexedDB isn't available: { meta: {}, data: {} }
-
-function invQueueDb() {
-  if (invQueueMemory) return Promise.resolve(null);
-  if (!invQueueDbPromise) {
-    invQueueDbPromise = new Promise(resolve => {
-      const fallback = () => { invQueueMemory = { meta: {}, data: {} }; resolve(null); };
-      try {
-        const req = indexedDB.open("wwa_invoice_queue", 1);
-        req.onupgradeneeded = () => {
-          req.result.createObjectStore("meta", { keyPath: "id" });
-          req.result.createObjectStore("data", { keyPath: "id" });
-        };
-        req.onsuccess = () => resolve(req.result);
-        req.onerror = fallback;
-        req.onblocked = fallback;
-      } catch (e) { fallback(); }
-    });
-  }
-  return invQueueDbPromise;
-}
-
-function invIdbRequest(req) {
-  return new Promise((resolve, reject) => { req.onsuccess = () => resolve(req.result); req.onerror = () => reject(req.error); });
-}
-function invIdbDone(tx) {
-  return new Promise((resolve, reject) => { tx.oncomplete = () => resolve(); tx.onerror = () => reject(tx.error); tx.onabort = () => reject(tx.error); });
-}
-
-async function invQueueMetaAll() {
-  const db = await invQueueDb();
-  if (!db) return Object.keys(invQueueMemory.meta).map(k => invQueueMemory.meta[k]);
-  return invIdbRequest(db.transaction("meta", "readonly").objectStore("meta").getAll());
-}
-
-async function invQueuePut(meta, base64Pdf) {
-  const db = await invQueueDb();
-  if (!db) {
-    invQueueMemory.meta[meta.id] = meta;
-    if (base64Pdf !== undefined) invQueueMemory.data[meta.id] = base64Pdf;
-    return;
-  }
-  const tx = db.transaction(["meta", "data"], "readwrite");
-  tx.objectStore("meta").put(meta);
-  if (base64Pdf !== undefined) tx.objectStore("data").put({ id: meta.id, base64Pdf: base64Pdf });
-  await invIdbDone(tx);
-}
-
-async function invQueueGetData(id) {
-  const db = await invQueueDb();
-  if (!db) return invQueueMemory.data[id] || "";
-  const rec = await invIdbRequest(db.transaction("data", "readonly").objectStore("data").get(id));
-  return rec ? rec.base64Pdf : "";
-}
-
-async function invQueueDelete(id) {
-  const db = await invQueueDb();
-  if (!db) { delete invQueueMemory.meta[id]; delete invQueueMemory.data[id]; return; }
-  const tx = db.transaction(["meta", "data"], "readwrite");
-  tx.objectStore("meta").delete(id);
-  tx.objectStore("data").delete(id);
-  await invIdbDone(tx);
-}
-
-function invoiceJobFor(billId) {
-  return invoiceQueueMeta.find(j => j.billId === billId) || null;
-}
-
-async function enqueueInvoiceUpload(bill, base64Pdf) {
-  // only the latest file for a bill matters: drop older waiting/failed jobs for the same bill
-  const metas = await invQueueMetaAll();
-  for (const old of metas.filter(j => j.billId === bill.billId && j.status !== "uploading")) await invQueueDelete(old.id);
-  const job = {
-    id: "inv_" + Date.now() + "_" + Math.random().toString(36).slice(2, 7),
-    billId: bill.billId, vendor: bill.vendor, billNumber: bill.billNumber, username: currentUser,
-    status: "queued", attempts: 0, error: "", createdAt: Date.now(),
-    sizeKb: Math.round(base64Pdf.length * 0.75 / 1024)
-  };
-  await invQueuePut(job, base64Pdf);
-  invoiceQueueMeta = invoiceQueueMeta.filter(j => j.billId !== bill.billId).concat([job]);
-}
-
-function scheduleInvoiceQueueRetry() {
-  if (invoiceQueueRetryTimer) return;
-  invoiceQueueRetryTimer = setTimeout(() => { invoiceQueueRetryTimer = null; processInvoiceQueue(); }, 30000);
-}
-
-// Applies a finished upload to the bills on screen and the saved copy.
-function applyUploadedInvoice(billId, res) {
-  const b = (invoiceBills || []).find(x => x.billId === billId);
-  if (b) { b.fileId = res.fileId; b.uploadedBy = currentUser; if (res.uploadedAt) b.uploadedAt = res.uploadedAt; }
-  if (res.stats) invoiceStats = res.stats;
-  saveInvoiceCache();
-  updateUploadInvoiceBadge(invoiceWaitingCount());
-  // no totals in the reply (server couldn't patch its snapshot): fetch fresh ones in the background
-  if (!res.stats) refreshInvoiceBills({ noVersion: true }).then(changed => { if (changed) renderInvoiceScreens(); }).catch(() => {});
-}
-
-async function processInvoiceQueue() {
-  if (invoiceQueueRunning || !currentUser) return;
-  invoiceQueueRunning = true;
-  try {
-    if (!invoiceQueueBooted) {                    // an upload interrupted by closing the app starts over
-      invoiceQueueBooted = true;
-      for (const j of await invQueueMetaAll()) if (j.status === "uploading") { j.status = "queued"; await invQueuePut(j); }
-    }
-    for (;;) {
-      const jobs = (await invQueueMetaAll()).filter(j => j.status === "queued").sort((a, b) => a.createdAt - b.createdAt);
-      if (!jobs.length) break;
-      const job = jobs[0];
-      job.status = "uploading"; job.error = "";
-      await invQueuePut(job);
-      renderInvoiceQueue();
-
-      let res = null, networkError = false;
-      try {
-        const base64Pdf = await invQueueGetData(job.id);
-        if (!base64Pdf) res = { success: false, error: "The saved file is missing - please attach the invoice again." };
-        else res = await callApi("uploadInvoice", { username: job.username || currentUser, billId: job.billId, base64Pdf: base64Pdf });
-      } catch (e) { networkError = true; }
-
-      if (networkError || (res && !res.success && /busy/i.test(res.error || ""))) {
-        job.attempts = (job.attempts || 0) + 1;
-        job.status = job.attempts >= 5 ? "failed" : "queued";
-        job.error = networkError ? "No connection to the server" : "Server was busy";
-        job.error += job.status === "failed" ? " - tap Retry" : " - will try again shortly";
-        await invQueuePut(job);
-        renderInvoiceQueue();
-        if (job.status === "queued") scheduleInvoiceQueueRetry();
-        break;
-      }
-      if (res.success) {
-        await invQueueDelete(job.id);
-        applyUploadedInvoice(job.billId, res);
-        showToast("Invoice saved: " + (res.folderName || job.vendor) + " / " + (res.fileName || job.billNumber));
-        if (navigator.vibrate) navigator.vibrate(100);
-      } else {
-        job.status = "failed"; job.error = res.error || "Upload failed";
-        await invQueuePut(job);
-      }
-      renderInvoiceScreens();
-    }
-  } catch (e) {
-    /* unexpected storage problem - leave the queue as it is, it will be retried */
+    if (seq !== v.seq) return;
+    if (opts.silent) setInvoiceFreshness(kind, "Couldn't reach the server - showing saved data.  " + invoiceFreshnessText(v));
+    else showAlert(alertEl, "error", invoiceErrorMessage(e));
   } finally {
-    invoiceQueueRunning = false;
-    renderInvoiceQueue();
+    if (seq === v.seq && !opts.silent) setInvoiceBusy(kind, false, opts);
   }
 }
 
-async function renderInvoiceQueue() {
-  let jobs = [];
-  try { jobs = await invQueueMetaAll(); } catch (e) { jobs = []; }
-  jobs.sort((a, b) => a.createdAt - b.createdAt);
-  invoiceQueueMeta = jobs;
-  const sig = jobs.map(j => j.billId + ":" + j.status).join("|");
-  const box = document.getElementById("upinv-queue");
-  if (box) {
-    box.innerHTML = "";
-    jobs.forEach(j => {
-      const label = j.status === "uploading" ? "&#9203; Uploading..." : j.status === "failed" ? "&#9888;&#65039; Not uploaded" : "&#9203; Waiting to upload";
-      const card = document.createElement("div");
-      card.className = "task-card";
-      card.innerHTML =
-        '<div class="task-title">' + escHtml(j.vendor) + '</div>' +
-        '<div class="task-sub">Bill ' + escHtml(j.billNumber) + '  |  ' + label + '</div>' +
-        (j.error ? '<div class="task-meta" style="color:var(--warning)">' + escHtml(j.error) + '</div>' : '') +
-        (j.status === "failed" ? '<div class="inv-status-row"><button class="btn btn-primary">Retry</button><button class="btn btn-outline">Discard</button></div>' : '');
-      if (j.status === "failed") {
-        const btns = card.querySelectorAll("button");
-        btns[0].onclick = () => retryInvoiceJob(j.id);
-        btns[1].onclick = () => discardInvoiceJob(j.id);
-      }
-      box.appendChild(card);
+// Opens a screen: saved results appear at once; a quiet refresh runs only if they are an hour old.
+// The very first time (nothing saved) the last 7 days are loaded.
+async function openInvoiceScreen(kind, force) {
+  hydrateInvoiceCache();
+  const v = INVOICE_VIEWS[kind];
+  hideAlert(document.getElementById(kind === "upload" ? "alert-upinv" : "alert-invstat"));
+  buildInvoiceStatusSelect(kind);
+  writeInvoiceControls(kind);
+  if (v.bills) renderInvoiceView(kind);
+  else { document.getElementById(invoiceCtl(kind) + "-count").textContent = "Loading..."; if (kind === "status") renderDrafterSummary(); }
+
+  const stale = !v.bills || force || invoiceNeedsForce || (Date.now() - v.loadedAt) > (INVOICE_REFRESH_MS - 60000);
+  if (!stale) { setInvoiceFreshness(kind, invoiceFreshnessText(v)); return; }
+  if (!v.bills) await loadInvoiceView(kind, {});
+  else if (force) await loadInvoiceView(kind, { refresh: true, force: true });
+  else loadInvoiceView(kind, { refresh: true, silent: true });
+}
+
+// ---------- keeping the screens right after a change ----------
+function findInvoiceBill(billId) {
+  for (const k of ["upload", "status"]) {
+    const b = (INVOICE_VIEWS[k].bills || []).find(x => x.billId === billId);
+    if (b) return b;
+  }
+  return null;
+}
+// Applies a change to the bill in every loaded list. Returns what the bill looked like before.
+function patchInvoiceBill(billId, changes) {
+  let before = null;
+  ["upload", "status"].forEach(k => {
+    (INVOICE_VIEWS[k].bills || []).forEach(b => {
+      if (b.billId === billId) { if (!before) before = Object.assign({}, b); Object.assign(b, changes); }
     });
-  }
-  if (sig !== invoiceQueueSig) { invoiceQueueSig = sig; if (invoiceBills) renderUploadInvoiceList(); } // refresh the "Uploading" chips
+  });
+  return before;
+}
+function adjustVendorWaiting(vendor, delta) {
+  const e = invoiceVendors.find(x => x.name === vendor);
+  if (e) e.waiting = Math.max(0, e.waiting + delta);
 }
 
-async function retryInvoiceJob(id) {
-  const metas = await invQueueMetaAll();
-  const j = metas.find(x => x.id === id);
-  if (!j) return;
-  j.status = "queued"; j.attempts = 0; j.error = "";
-  await invQueuePut(j);
-  renderInvoiceQueue();
-  processInvoiceQueue();
-}
-
-async function discardInvoiceJob(id) {
-  if (!confirm("Discard this invoice? It will not be uploaded.")) return;
-  await invQueueDelete(id);
-  renderInvoiceQueue();
-}
-
-// ---------- the hourly background check ----------
+// ---------- the totals (badge, payment-draft summary): tiny, no bills involved ----------
 let invoiceBgStarted = false;
 function userHasInvoiceModules() {
   return currentModules.includes("Upload Invoices") || currentModules.includes("Invoice Status");
 }
-
-// Runs from the hourly timer, when the app comes back to the foreground, when the phone
-// reconnects, and whenever Home is shown. Costs nothing unless the saved data is an hour old.
+async function refreshInvoiceStats() {
+  return singleFlight("invstats", async () => {
+    const data = await callApi("getInvoiceUploadCount", {});
+    if (data && data.success && data.stats) { setInvoiceStats(data.stats); saveInvoiceCache(); }
+  });
+}
+// Runs from the hourly timer, when the app returns to the foreground or reconnects, and when Home is shown.
+// Costs nothing unless the saved totals are an hour old. (The bills themselves load only on the screens.)
 function backgroundInvoiceTick() {
   if (!currentUser || !userHasInvoiceModules()) return;
-  processInvoiceQueue();
   hydrateInvoiceCache();
-  if (!invoiceDataIsStale()) return;
-  refreshInvoiceBills({}).then(changed => { if (changed) renderInvoiceScreens(); else setInvoiceFreshness(invoiceFreshnessText()); }).catch(() => {});
+  if (invoiceStats && (Date.now() - invoiceStatsAt) < (INVOICE_REFRESH_MS - 60000)) return;
+  refreshInvoiceStats().catch(() => {});
 }
-
 function startInvoiceBackground() {
   if (invoiceBgStarted) return;
   invoiceBgStarted = true;
@@ -3286,50 +3282,28 @@ function refreshUploadInvoiceBadge() {
   if (!currentModules.includes("Upload Invoices")) return;
   hydrateInvoiceCache();
   if (invoiceStats) updateUploadInvoiceBadge(invoiceStats.waiting);   // instant, from the saved copy
-  backgroundInvoiceTick();                                            // refreshes quietly only if it is an hour old
+  backgroundInvoiceTick();                                            // refreshes the totals only if they are an hour old
 }
 
 // ---------------- UPLOAD INVOICES ----------------
 async function openUploadInvoices(force) {
-  const alertEl = document.getElementById("alert-upinv");
-  hideAlert(alertEl);
-  const hadData = hydrateInvoiceCache();
-  if (hadData) { buildUploadStatusFilter(); renderUploadInvoiceList(); }
-  else document.getElementById("upinv-count").textContent = "Loading...";
-  renderInvoiceQueue();
-  await ensureInvoiceData(hadData, force, "upinv-count", alertEl);
+  await openInvoiceScreen("upload", force);
 }
 
 function renderUploadInvoiceList() {
-  if (!invoiceBills) return;
-  const sel = document.getElementById("upinv-status-filter");
-  if (!sel.options.length) buildUploadStatusFilter();
-  const statusF = sel.value || "__waiting__";
-  const rows = invoiceBills.filter(b =>
-    (!selectedUploadVendor || b.vendor === selectedUploadVendor) &&
-    (statusF === "__waiting__" ? billNeedsInvoice(b) : statusF === "__all__" ? true : b.mail === statusF));
-  const waitingLoaded = invoiceBills.filter(billNeedsInvoice).length;
-  const waitingTotal = invoiceStats ? invoiceStats.waiting : waitingLoaded;   // all bills, not just the loaded ones
-  const olderWaiting = Math.max(0, waitingTotal - waitingLoaded);
-  const withoutFile = rows.filter(b => !b.fileId).length;
-  const since = invoiceWindowFrom ? " (from " + isoToDisplayDate(invoiceWindowFrom) + ")" : "";
-  let countText;
-  if (statusF === "__waiting__") {
-    if (rows.length === 0) {
-      countText = selectedUploadVendor ? "No bills waiting for this vendor" + since + "."
-        : (olderWaiting > 0 ? "No bills waiting for an invoice" + since + ". " + olderWaiting + " older bill(s) are still waiting - use Load older bills."
-                            : "All bills have invoices attached.");
-    } else {
-      countText = rows.length + " bill(s) waiting for an invoice" + since + (olderWaiting > 0 ? "  |  " + waitingTotal + " waiting in total" : "");
-    }
-  } else {
-    countText = rows.length + " bill(s) shown  |  " + withoutFile + " without invoice  |  " + waitingTotal + " waiting in total";
-  }
-  document.getElementById("upinv-count").textContent = countText;
+  const v = INVOICE_VIEWS.upload;
   const container = document.getElementById("upinv-list");
+  const more = document.getElementById("btn-upinv-more");
+  if (!v.bills) { container.innerHTML = ""; more.style.display = "none"; return; }
+  const visible = visibleInvoiceBills(v);
+  const dropped = v.bills.length - visible.length;                  // bills that stopped matching after a change made here
+  const approxTotal = Math.max(visible.length, v.total - dropped);
+  let text = visible.length === 0 ? "No bills match these filters."
+    : "Showing " + visible.length + (v.hasMore ? " of " + approxTotal : "") + " bill(s)";
+  if (invoiceStats) text += "  |  " + invoiceStats.waiting + " waiting for an invoice in total";
+  document.getElementById("upinv-count").textContent = text;
   container.innerHTML = "";
-  rows.slice(0, 200).forEach(b => {
-    const job = invoiceJobFor(b.billId);
+  visible.forEach(b => {
     const card = document.createElement("div");
     card.className = "task-card";
     card.style.cursor = "pointer";
@@ -3339,40 +3313,22 @@ function renderUploadInvoiceList() {
       '<div class="task-sub">Bill ' + escHtml(b.billNumber) + '  |  ' + escHtml(b.billDate) + '</div>' +
       '<div class="inv-row"><span class="inv-amount">' + formatINR(b.total) + '</span>' +
       '<span class="inv-chip ' + statusClass(b.mail) + '">' + escHtml(b.mail) + '</span></div>' +
-      (job ? '<div class="inv-uploading" style="margin-top:6px">&#9203; ' + (job.status === "failed" ? "Upload failed - see above" : "Uploading invoice...") + '</div>'
-           : (b.fileId ? '<div class="task-meta" style="margin-top:6px">&#128206; Invoice attached - tap to replace</div>' : ''));
+      (b.fileId ? '<div class="task-meta" style="margin-top:6px">&#128206; Invoice uploaded - tap to replace</div>'
+                : '<div class="inv-nofile" style="margin-top:6px">&#9888;&#65039; No invoice uploaded yet</div>');
     container.appendChild(card);
   });
-  if (rows.length > 200) {
-    const more = document.createElement("div");
-    more.className = "task-count-text";
-    more.textContent = "Showing first 200 - use search to narrow down.";
-    container.appendChild(more);
-  }
-  const moreBtn = document.getElementById("btn-upinv-more");
-  moreBtn.style.display = invoiceOlderCount > 0 ? "block" : "none";
-  moreBtn.disabled = false;
-  moreBtn.textContent = "Load older bills (" + invoiceOlderCount + " more)";
-}
-
-function buildUploadStatusFilter() {
-  const sel = document.getElementById("upinv-status-filter");
-  const prev = sel.value || "__waiting__";
-  const opts = [["__waiting__", "Waiting for invoice"], ["__all__", "All statuses"]]
-    .concat(invoiceStatuses.map(s => [s, s]));
-  sel.innerHTML = "";
-  opts.forEach(([v, t]) => {
-    const o = document.createElement("option");
-    o.value = v; o.textContent = t;
-    sel.appendChild(o);
-  });
-  sel.value = opts.some(o => o[0] === prev) ? prev : "__waiting__";
+  more.style.display = v.hasMore ? "block" : "none";
+  more.disabled = false;
+  more.textContent = "Load more (" + v.remaining + " left)";
+  setInvoiceFreshness("upload", invoiceFreshnessText(v));
 }
 
 // Vendor list for the dropdown, with a count of bills waiting per vendor
+// Vendor list for the box, with a count of bills waiting per vendor (all vendors, not just loaded ones)
 function uploadVendorList() {
+  if (invoiceVendors.length) return invoiceVendors;
   const map = {};
-  (invoiceBills || []).forEach(b => {
+  (INVOICE_VIEWS.upload.bills || []).forEach(b => {
     if (!map[b.vendor]) map[b.vendor] = 0;
     if (billNeedsInvoice(b)) map[b.vendor]++;
   });
@@ -3388,7 +3344,7 @@ function filterUploadVendorDropdown() {
   // Typing something different from the chosen vendor means "not selected yet"
   if (selectedUploadVendor && input.value !== selectedUploadVendor) {
     selectedUploadVendor = "";
-    renderUploadInvoiceList();
+    onInvoiceFilterChange("upload");
   }
   const list = uploadVendorList().filter(v => !q || v.name.toLowerCase().includes(q));
   dropdown.innerHTML = "";
@@ -3415,7 +3371,7 @@ function selectUploadVendor(name) {
   document.getElementById("upinv-vendor-search").value = name;
   document.getElementById("upinv-vendor-clear").classList.add("show");
   document.getElementById("upinv-vendor-dropdown").classList.remove("open");
-  renderUploadInvoiceList();
+  onInvoiceFilterChange("upload");
 }
 
 function clearUploadVendor() {
@@ -3423,7 +3379,7 @@ function clearUploadVendor() {
   document.getElementById("upinv-vendor-search").value = "";
   document.getElementById("upinv-vendor-clear").classList.remove("show");
   document.getElementById("upinv-vendor-dropdown").classList.remove("open");
-  renderUploadInvoiceList();
+  onInvoiceFilterChange("upload");
 }
 
 function onUploadVendorBlur() {
@@ -3439,7 +3395,7 @@ function onUploadVendorBlur() {
 }
 
 function openUploadInvoiceForm(billId) {
-  selectedUploadBill = (invoiceBills || []).find(b => b.billId === billId) || null;
+  selectedUploadBill = findInvoiceBill(billId);
   if (!selectedUploadBill) return;
   invoicePdfFile = null;
   invoicePhotoFiles = [];
@@ -3560,7 +3516,8 @@ async function submitInvoiceUpload() {
   hideAlert(alertEl);
   if (!selectedUploadBill) return;
   if (!invoicePdfFile && !invoicePhotoFiles.length) { showAlert(alertEl, "error", "Please choose a PDF or take photos first."); return; }
-  const idleLabel = () => selectedUploadBill && selectedUploadBill.fileId ? "Replace Invoice" : "Upload Invoice";
+  const bill = selectedUploadBill;
+  const idleLabel = () => bill.fileId ? "Replace Invoice" : "Upload Invoice";
 
   btn.disabled = true; btn.innerHTML = '<span class="spinner"></span>Preparing...';
   showBusyOverlay();
@@ -3582,79 +3539,59 @@ async function submitInvoiceUpload() {
     return;
   }
 
-  // Save it on the device and upload in the background - the next bill can be started right away.
+  btn.innerHTML = '<span class="spinner"></span>Uploading...';
   try {
-    await enqueueInvoiceUpload(selectedUploadBill, base64Pdf);
+    const data = await callApiWithProgress("uploadInvoice",
+      { username: currentUser, billId: bill.billId, base64Pdf: base64Pdf }, "Uploading invoice...", 90);
+    if (data.success) {
+      const before = patchInvoiceBill(bill.billId, { fileId: data.fileId, uploadedBy: currentUser, uploadedAt: data.uploadedAt || "" });
+      bill.fileId = data.fileId;
+      if (before && billNeedsInvoice(before)) adjustVendorWaiting(before.vendor, -1);
+      if (data.stats) setInvoiceStats(data.stats); else refreshInvoiceStats().catch(() => {});
+      saveInvoiceCache();
+      invoicePdfFile = null; invoicePhotoFiles = [];
+      if (navigator.vibrate) navigator.vibrate([100, 50, 100]);
+      showToast((data.replaced ? "Invoice replaced: " : "Invoice saved: ") + data.folderName + " / " + data.fileName);
+      backToUploadList();
+    } else {
+      showAlert(alertEl, "error", data.error || "Upload failed.");
+    }
   } catch (e) {
+    const m = invoiceErrorMessage(e);
+    showAlert(alertEl, "error", m === "Could not connect to server." ? "Could not connect to server. Please try again." : m);
+  } finally {
     btn.disabled = false; btn.textContent = idleLabel();
-    showAlert(alertEl, "error", "Could not save the file on this device for uploading. Free some space and try again.");
-    return;
   }
-  btn.disabled = false; btn.textContent = idleLabel();
-  invoicePdfFile = null; invoicePhotoFiles = [];
-  showToast("Uploading in the background - you can carry on with the next bill.");
-  backToUploadList();
-  processInvoiceQueue();
 }
 
 // ---------------- INVOICE STATUS ----------------
 async function openInvoiceStatus(force) {
-  const alertEl = document.getElementById("alert-invstat");
-  hideAlert(alertEl);
-  const hadData = hydrateInvoiceCache();
-  if (hadData) { buildInvoiceStatusFilter(); renderInvoiceStatusList(); renderDrafterSummary(); }
-  else document.getElementById("invstat-count").textContent = "Loading...";
-  await ensureInvoiceData(hadData, force, "invstat-count", alertEl);
-}
-
-function buildInvoiceStatusFilter() {
-  const sel = document.getElementById("invstat-filter");
-  const prev = sel.value || "Pending";
-  const opts = ["Pending", "__open__", "__all__"].concat(invoiceStatuses.filter(s => s !== "Pending"));
-  sel.innerHTML = "";
-  opts.forEach(v => {
-    const o = document.createElement("option");
-    o.value = v;
-    o.textContent = v === "__open__" ? "All except Payment Done / Done" : v === "__all__" ? "All bills" : v;
-    sel.appendChild(o);
-  });
-  sel.value = opts.includes(prev) ? prev : "Pending";
-}
-
-function invoiceFilterMatch(b, f) {
-  if (f === "__all__") return true;
-  if (f === "__open__") return b.mail !== "Payment Done" && b.mail !== "Done";
-  return b.mail === f;
+  await openInvoiceScreen("status", force);
 }
 
 function renderInvoiceStatusList() {
-  if (!invoiceBills) return;
-  const fsel = document.getElementById("invstat-filter");
-  if (!fsel.options.length) buildInvoiceStatusFilter();
-  const f = fsel.value;
-  const q = document.getElementById("invstat-search").value.trim();
-  const rows = invoiceBills.filter(b => invoiceFilterMatch(b, f) && billMatchesSearch(b, q));
-  const total = rows.reduce((s, b) => s + b.total, 0);
-  document.getElementById("invstat-count").textContent = rows.length + " bill(s)  |  " + formatINR(total);
+  const v = INVOICE_VIEWS.status;
   const container = document.getElementById("invstat-list");
+  const more = document.getElementById("btn-invstat-more");
+  if (!v.bills) { container.innerHTML = ""; more.style.display = "none"; return; }
+  const visible = visibleInvoiceBills(v);
+  const dropped = v.bills.length - visible.length;
+  const approxTotal = Math.max(visible.length, v.total - dropped);
+  const sum = visible.reduce((t, b) => t + b.total, 0);
+  document.getElementById("invstat-count").textContent = visible.length === 0 ? "No bills match these filters."
+    : "Showing " + visible.length + (v.hasMore ? " of " + approxTotal : "") + " bill(s)  |  " + formatINR(sum);
   container.innerHTML = "";
-  rows.slice(0, 200).forEach(b => container.appendChild(buildInvoiceStatusCard(b)));
-  if (rows.length > 200) {
-    const more = document.createElement("div");
-    more.className = "task-count-text";
-    more.textContent = "Showing first 200 - use search or the filter to narrow down.";
-    container.appendChild(more);
-  }
-  const moreBtn = document.getElementById("btn-invstat-more");
-  moreBtn.style.display = invoiceOlderCount > 0 ? "block" : "none";
-  moreBtn.disabled = false;
-  moreBtn.textContent = "Load older bills (" + invoiceOlderCount + " more)";
+  visible.forEach(b => container.appendChild(buildInvoiceStatusCard(b)));
+  more.style.display = v.hasMore ? "block" : "none";
+  more.disabled = false;
+  more.textContent = "Load more (" + v.remaining + " left)";
+  setInvoiceFreshness("status", invoiceFreshnessText(v));
 }
 
 function buildInvoiceStatusCard(b) {
   const card = document.createElement("div");
   card.className = "task-card";
-  const options = invoiceStatuses.slice();
+  const options = invoiceStatusList().slice();
   if (!options.includes(b.mail)) options.unshift(b.mail); // unknown legacy value - still show it
   card.innerHTML =
     '<div class="task-title">' + escHtml(b.vendor) + '</div>' +
@@ -3662,7 +3599,7 @@ function buildInvoiceStatusCard(b) {
     '<div class="inv-row"><span class="inv-amount">' + formatINR(b.total) + '</span>' +
     '<span class="inv-chip ' + statusClass(b.mail) + '">' + escHtml(b.mail) + '</span></div>' +
     '<div style="margin-top:6px">' + (b.fileId
-      ? '<a class="inv-file-link" target="_blank" href="' + driveViewUrl(b.fileId) + '">&#128206; View invoice</a>'
+      ? '<a class="inv-file-link" target="_blank" href="' + driveViewUrl(b.fileId) + '">&#128206; Invoice uploaded - view</a>'
       : '<span class="inv-nofile">&#9888;&#65039; No invoice uploaded</span>') + '</div>' +
     '<div class="inv-status-row"><select>' +
     options.map(s => '<option value="' + escHtml(s) + '"' + (s === b.mail ? " selected" : "") + '>' + escHtml(s) + '</option>').join("") +
@@ -3678,18 +3615,19 @@ function buildInvoiceStatusCard(b) {
 function drafterInfo() {
   const st = invoiceStats;
   if (st) return { count: st.drafterReady || 0, vendors: st.drafterVendors || 0, total: st.drafterTotal || 0, missing: st.pendingNoFile || 0 };
-  const ready = (invoiceBills || []).filter(b => b.mail === "Pending" && b.fileId);
+  const bills = INVOICE_VIEWS.status.bills || [];
+  const ready = bills.filter(b => b.mail === "Pending" && b.fileId);
   return {
     count: ready.length, vendors: new Set(ready.map(b => b.vendor)).size,
     total: ready.reduce((a, b) => a + b.total, 0),
-    missing: (invoiceBills || []).filter(b => b.mail === "Pending" && !b.fileId).length
+    missing: bills.filter(b => b.mail === "Pending" && !b.fileId).length
   };
 }
 
 function renderDrafterSummary() {
   const summary = document.getElementById("drafter-summary");
   const btn = document.getElementById("btn-run-drafter");
-  if (!invoiceBills) return;
+  if (!invoiceStats && !INVOICE_VIEWS.status.bills) return;
   const info = drafterInfo();
   summary.innerHTML = info.count
     ? escHtml(info.count + " Pending bill(s) from " + info.vendors + " vendor(s) ready - " + formatINR(info.total))
@@ -3714,8 +3652,11 @@ async function runPaymentDrafter() {
     if (data.success) {
       showAlert(alertEl, data.timedOut ? "info" : "success", data.message);
       if (navigator.vibrate) navigator.vibrate([100, 50, 100]);
-      try { await refreshInvoiceBills({ force: true }); } catch (e) { /* the hourly refresh will catch up */ }  // pick up the new "Approval Pending" statuses
-      renderInvoiceScreens();
+      // n8n changed many statuses straight in the sheet: reload what is on screen from it
+      invoiceNeedsForce = true;
+      INVOICE_VIEWS.upload.loadedAt = 0;                 // the Upload list refreshes the next time it opens
+      await loadInvoiceView("status", { refresh: true, force: true, silent: true });
+      renderDrafterSummary();
     } else {
       showAlert(alertEl, "error", data.error || "Could not create drafts.");
       btn.disabled = false; btn.textContent = "Create Gmail Drafts";
@@ -3737,16 +3678,17 @@ async function saveBillStatus(b, sel, btn) {
     const data = await callApi("updateBillStatus",
       { username: currentUser, billId: b.billId, newStatus: newStatus, expectedStatus: b.mail });
     if (data.success) {
-      b.mail = data.status;
-      if (data.stats) invoiceStats = data.stats;     // totals for ALL bills, straight from the server
+      const before = patchInvoiceBill(b.billId, { mail: data.status });
+      if (before) {            // keep the per-vendor "waiting" counts right when a status moves a bill in/out of "waiting"
+        const was = billNeedsInvoice(before), now = billNeedsInvoice(Object.assign({}, before, { mail: data.status }));
+        if (was !== now) adjustVendorWaiting(b.vendor, now ? 1 : -1);
+      }
+      if (data.stats) setInvoiceStats(data.stats); else refreshInvoiceStats().catch(() => {});
       saveInvoiceCache();
       showToast(b.billNumber + " \u2192 " + data.status);
-      renderInvoiceStatusList();
-      renderDrafterSummary();
-      updateUploadInvoiceBadge(invoiceWaitingCount());
-      if (!data.stats) refreshInvoiceBills({ noVersion: true }).then(changed => { if (changed) renderInvoiceScreens(); }).catch(() => {});
+      renderInvoiceScreens();                          // the bill leaves a list it no longer matches (e.g. Pending)
     } else {
-      if (data.conflict && data.currentStatus) { b.mail = data.currentStatus; saveInvoiceCache(); renderInvoiceStatusList(); }
+      if (data.conflict && data.currentStatus) { patchInvoiceBill(b.billId, { mail: data.currentStatus }); saveInvoiceCache(); renderInvoiceScreens(); }
       showToast(data.error || "Could not save.");
     }
   } catch (e) {
@@ -3818,7 +3760,7 @@ async function runZohoSync(job, btn, alertEl) {
       const idx = zohoSyncJobs.findIndex(x => x.id === job.id);
       const newAlert = document.querySelectorAll("#zoho-sync-list .card .alert")[idx];
       if (newAlert) showAlert(newAlert, data.timedOut ? "info" : "success", data.message);
-      if (job.id === "purchase_bills") { invoiceNeedsForce = true; invoiceBillsLoadedAt = 0; } // invoice screens reload fresh from the sheet
+      if (job.id === "purchase_bills") { invoiceNeedsForce = true; invoiceStatsAt = 0; INVOICE_VIEWS.upload.loadedAt = 0; INVOICE_VIEWS.status.loadedAt = 0; } // invoice screens reload fresh from the sheet
     } else {
       showAlert(alertEl, "error", data.error || "Sync failed.");
       btn.disabled = false; btn.textContent = "Run Now";
