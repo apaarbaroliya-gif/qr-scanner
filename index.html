@@ -166,6 +166,23 @@
   #toast { position: fixed; bottom: 20px; left: 50%; transform: translateX(-50%); background: var(--card);
     border: 1px solid var(--border); color: var(--text); padding: 10px 18px; border-radius: 10px;
     font-size: 13px; display:none; z-index: 100; max-width: 90%; text-align:center; }
+  /* ---- Home / Alerts switch (bell) ---- */
+  .home-tabs { display:flex; gap:8px; margin: 0 48px 18px 0; }
+  .home-tab { flex:1; padding: 10px 8px; border-radius: 10px; border:1px solid var(--border); background: var(--card);
+    color: var(--muted); font-size: 14px; font-weight:700; cursor:pointer; display:flex; align-items:center; justify-content:center; gap:6px; }
+  .home-tab.active { background: var(--accent); color:#1a1a1a; border-color: var(--accent); }
+  .tab-badge { background: var(--danger); color:#fff; font-size: 11px; font-weight:700; min-width: 20px; height: 20px;
+    padding: 0 6px; border-radius: 10px; display:none; align-items:center; justify-content:center; }
+  .tab-badge.show { display:inline-flex; }
+  .notif-card { background: var(--card); border: 1px solid var(--border); border-left: 4px solid #58a6ff;
+    border-radius: 12px; padding: 14px; margin-bottom: 10px; cursor:pointer; }
+  .notif-card:active { background: #1c2128; }
+  .notif-card.red { border-left-color: var(--danger); }
+  .notif-card.amber { border-left-color: var(--warning); }
+  .notif-card h4 { font-size: 14px; margin: 0 0 4px; }
+  .notif-card p { margin: 0; font-size: 12px; color: var(--muted); }
+  .notif-open { font-size: 11px; color: var(--accent); margin-top: 6px; }
+  .notif-empty { text-align:center; color: var(--muted); padding: 30px 10px; font-size: 14px; }
 </style>
 </head>
 <body>
@@ -204,10 +221,21 @@
 
   <!-- SCREEN: HOME -->
   <div class="screen" id="screen-home">
-    <div class="welcome" id="home-welcome">Welcome</div>
-    <div class="role-line" id="home-role"></div>
-    <div class="module-grid" id="module-grid"></div>
-    <button class="btn btn-outline" style="margin-top:24px" onclick="logout()">Logout</button>
+    <div class="home-tabs">
+      <button class="home-tab active" id="tab-home" onclick="switchHomeTab('home')">&#127968; Home</button>
+      <button class="home-tab" id="tab-alerts" onclick="switchHomeTab('alerts')">&#128276; Alerts <span class="tab-badge" id="alerts-badge"></span></button>
+    </div>
+    <div id="home-view">
+      <div class="welcome" id="home-welcome">Welcome</div>
+      <div class="role-line" id="home-role"></div>
+      <div class="module-grid" id="module-grid"></div>
+      <button class="btn btn-outline" style="margin-top:24px" onclick="logout()">Logout</button>
+    </div>
+    <div id="alerts-view" style="display:none">
+      <div class="role-line" id="alerts-updated"></div>
+      <div class="alert" id="alert-alerts"></div>
+      <div id="alerts-list"><div class="notif-empty">Loading alerts...</div></div>
+    </div>
   </div>
 
   <!-- SCREEN: MACHINE MOVEMENT -->
@@ -867,7 +895,7 @@ function hideBusyOverlay() {
 // user presses the floating Refresh button. Screens not listed here just get
 // the dropdown data refreshed (still useful) but have nothing else to redo.
 const SCREEN_REFRESH_FUNCTIONS = {
-  "screen-home": () => syncSessionWithServer(),
+  "screen-home": () => Promise.all([syncSessionWithServer(), loadNotifications(true)]),
   "screen-pdi-select": () => { loadUncompletedPdiList(true); loadPdiPendingUploads(); },
   "screen-incentive": () => { loadIncentiveNames(true); loadIncentivePendingList(); },
   "screen-audit": () => loadAuditPendingList(),
@@ -908,7 +936,8 @@ async function refreshAppData() {
 let lastSessionSyncAt = 0;
 function goHome() {
   showScreen("screen-home");
-  if (Date.now() - lastSessionSyncAt > 60000) syncSessionWithServer();   // no need to re-check access more than once a minute
+  if (Date.now() - lastSessionSyncAt > 60000) syncSessionWithServer();
+  loadNotifications(false);   // no need to re-check access more than once a minute
 }
 
 // Intercept hardware back button: trap on current screen instead of leaving app
@@ -984,6 +1013,9 @@ async function doRegister() {
 }
 
 function logout() {
+  try { localStorage.removeItem(PCACHE_PREFIX + notifCacheKey()); } catch (e) {}
+  switchHomeTab("home");
+  renderNotifications([], 0);
   currentUser = null; currentModules = [];
   try { localStorage.removeItem("wwa_user"); } catch (e) {}
   clearInvoiceCache();   // bills are not kept on a device after logging out
@@ -1096,6 +1128,87 @@ function renderHome() {
   });
   refreshUploadInvoiceBadge();
   if (userHasInvoiceModules()) startInvoiceBackground();
+  loadNotifications(false);
+  startNotifTimer();
+}
+
+// ============================================================
+// HOME <-> ALERTS (the bell) - reminders for unfinished work.
+// The list is kept on this phone and shown at once; it is refreshed in the
+// background at most every 5 minutes (the server rebuilds it every 10), or
+// straight away with the Refresh button while on Home.
+// ============================================================
+const NOTIF_REFRESH_MS = 5 * 60 * 1000;
+let currentHomeTab = "home";
+let notifTimerStarted = false;
+
+function switchHomeTab(tab) {
+  currentHomeTab = tab;
+  document.getElementById("home-view").style.display = tab === "home" ? "" : "none";
+  document.getElementById("alerts-view").style.display = tab === "alerts" ? "" : "none";
+  document.getElementById("tab-home").classList.toggle("active", tab === "home");
+  document.getElementById("tab-alerts").classList.toggle("active", tab === "alerts");
+  window.scrollTo(0, 0);
+  if (tab === "alerts") loadNotifications(false);
+}
+
+function notifCacheKey() { return "notifs_" + (currentUser || ""); }
+
+function renderNotifications(items, builtAt) {
+  const list = document.getElementById("alerts-list");
+  const badge = document.getElementById("alerts-badge");
+  const urgent = items.filter(it => it.level === "red" || it.level === "amber").length;
+  badge.textContent = urgent > 99 ? "99+" : String(urgent);
+  badge.classList.toggle("show", urgent > 0);
+  document.getElementById("alerts-updated").textContent = builtAt
+    ? "Updated " + new Date(builtAt).toLocaleString("en-IN", { day: "2-digit", month: "short", hour: "2-digit", minute: "2-digit" })
+    : "";
+  if (!builtAt) { list.innerHTML = '<div class="notif-empty">Loading alerts...</div>'; return; }
+  if (!items.length) { list.innerHTML = '<div class="notif-empty">&#9989; Nothing pending. All caught up.</div>'; return; }
+  list.innerHTML = "";
+  items.forEach(it => {
+    const div = document.createElement("div");
+    div.className = "notif-card " + (it.level || "info");
+    div.innerHTML = '<h4>' + escHtml(it.title || "") + '</h4>' +
+      (it.detail ? '<p>' + escHtml(it.detail) + '</p>' : '') +
+      '<div class="notif-open">Open ' + escHtml(it.module || "") + ' &rsaquo;</div>';
+    div.onclick = () => openNotification(it);
+    list.appendChild(div);
+  });
+}
+
+async function openNotification(it) {
+  if (currentModules.indexOf(it.module) === -1) { showToast("You don't have access to " + it.module + "."); return; }
+  await openModule(it.module);
+}
+
+async function loadNotifications(force) {
+  if (!currentUser) return;
+  const alertEl = document.getElementById("alert-alerts");
+  const cached = pcacheLoad(notifCacheKey());
+  if (cached && cached.v) renderNotifications(cached.v.items || [], cached.v.builtAt);
+  if (!force && cached && Date.now() - cached.at < NOTIF_REFRESH_MS) return;
+  return singleFlight("notifications", async () => {
+    try {
+      const data = await callApi("getNotifications", { username: currentUser, force: !!force });
+      if (data.success) {
+        const v = { items: data.items || [], builtAt: data.builtAt || Date.now() };
+        pcacheSave(notifCacheKey(), v);
+        renderNotifications(v.items, v.builtAt);
+        hideAlert(alertEl);
+      } else if (!data.revoked) {
+        showAlert(alertEl, "error", data.error || "Could not load alerts.");
+      }
+    } catch (e) {
+      if (!cached) showAlert(alertEl, "error", "Could not load alerts - check your connection.");
+    }
+  });
+}
+
+function startNotifTimer() {
+  if (notifTimerStarted) return;
+  notifTimerStarted = true;
+  setInterval(() => { if (currentUser) loadNotifications(false); }, NOTIF_REFRESH_MS);
 }
 
 async function openModule(mod) {
