@@ -219,6 +219,17 @@
   .wb-prio { font-size: 11px; font-weight:700; padding: 2px 7px; border-radius: 10px; background: rgba(46,160,67,.18); color: #56d364; white-space: nowrap; }
   .wb-prio.soon { background: rgba(210,153,34,.2); color: var(--warning); }
   .wb-prio.over { background: rgba(218,54,51,.2); color: #ff7b72; }
+  .insp-bar { height: 6px; background: var(--border); border-radius: 3px; overflow:hidden; margin-bottom: 6px; }
+  .insp-bar div { height: 100%; background: var(--success); }
+  .insp-shots { display:grid; grid-template-columns: 1fr 1fr; gap: 6px; }
+  .insp-shot { padding: 10px 8px; border-radius: 10px; border:1px dashed var(--border); background: var(--card); color: var(--text); font-size: 13px; cursor:pointer; text-align:left; }
+  .insp-shot.ok { border-style: solid; border-color: var(--success); color: #56d364; }
+  .insp-group { display:flex; justify-content:space-between; align-items:center; gap:10px; background: var(--card); border:1px solid var(--border); border-left:4px solid var(--muted); border-radius:10px; padding:10px 12px; margin-bottom:6px; cursor:pointer; }
+  .insp-group.green { border-left-color: var(--success); }
+  .insp-group.red { border-left-color: var(--danger); }
+  .insp-glabel { font-size: 12px; font-weight:700; white-space:nowrap; }
+  .insp-pt { border-bottom: 1px solid var(--border); padding: 10px 0; }
+  .insp-pt .wb-check span { line-height: 1.3; }
   .wb-cant { font-size: 12px; color: #ff7b72; margin-top: 3px; font-weight:700; }
   .wb-need { font-size: 12px; color: #79c0ff; margin-top: 3px; font-weight:700; }
   .wb-rw-tag { display:inline-block; font-size: 11px; font-weight:700; color: var(--warning); margin-top: 3px; }
@@ -634,6 +645,29 @@
     <div class="alert" id="alert-wboard"></div>
     <div id="wb-body"></div>
   </div>
+  <!-- SCREEN: INSPECTION - machine list -->
+  <div class="screen" id="screen-insp-list">
+    <div class="topbar" style="margin-right:48px">
+      <button class="btn-outline" onclick="goHome()">&larr; Back</button>
+      <span class="page-title" style="flex:1">Inspection</span>
+      <button class="btn-outline" id="insp-up1" onclick="inspUploadNow()">&#10004; Saved</button>
+    </div>
+    <div class="alert" id="alert-insp-list"></div>
+    <div id="insp-list"></div>
+  </div>
+
+  <!-- SCREEN: INSPECTION - one machine -->
+  <div class="screen" id="screen-insp">
+    <div class="topbar" style="margin-right:48px">
+      <button class="btn-outline" onclick="showScreen('screen-insp-list');renderInspectionList()">&larr; Machines</button>
+      <span class="page-title" style="flex:1">Inspection</span>
+      <button class="btn-outline" id="insp-up2" onclick="inspUploadNow()">&#10004; Saved</button>
+    </div>
+    <div class="alert" id="alert-insp" style="white-space:pre-line"></div>
+    <div id="insp-body"></div>
+    <input type="file" id="insp-cam" accept="image/*" capture="environment" style="display:none" onchange="inspPhotoChosen(this)">
+  </div>
+
   <!-- SCREEN: SALES BOARD -->
   <div class="screen" id="screen-sboard">
     <div class="topbar" style="margin-right:48px">
@@ -833,7 +867,8 @@ const MODULE_META = {
   "Invoice Status": { icon: "&#129534;", desc: "View bills and update their payment status" },
   "Zoho Sync": { icon: "&#128260;", desc: "Run Zoho \u2192 Sheet syncs on demand" },
   "Workshop Board": { icon: "&#127959;", desc: "Which machine is in which bay, working or stopped" },
-  "Sales Board": { icon: "&#128181;", desc: "RFS / Booked / Sold machines and rework requests" }
+  "Sales Board": { icon: "&#128181;", desc: "RFS / Booked / Sold machines and rework requests" },
+  "Inspection": { icon: "&#128269;", desc: "Inspect every check group, with photos" }
 };
 
 // ============================================================
@@ -1011,7 +1046,9 @@ const SCREEN_REFRESH_FUNCTIONS = {
   "screen-invoice-status": () => openInvoiceStatus(true),
   "screen-zoho-sync": () => loadZohoSyncStatus(),
   "screen-wboard": () => openWorkshopBoard(true),
-  "screen-sboard": () => openSalesBoard(true)
+  "screen-sboard": () => openSalesBoard(true),
+  "screen-insp-list": () => openInspectionList(true),
+  "screen-insp": () => openInspection(inspMachine)
 };
 let currentScreenRefreshFn = null;
 
@@ -1408,6 +1445,10 @@ async function openModule(mod) {
     wbSwitchView("bays");
     showScreen("screen-wboard");
     await openWorkshopBoard(false);
+  } else if (mod === "Inspection") {
+    hideAlert(document.getElementById("alert-insp-list"));
+    showScreen("screen-insp-list");
+    await openInspectionList(false);
   } else if (mod === "Sales Board") {
     hideAlert(document.getElementById("alert-sboard"));
     showScreen("screen-sboard");
@@ -4779,6 +4820,354 @@ function wbSubmitRollcall() {
   wbSwitchView("bays");
   showToast("Roll-call saved on the phone.");
 }
+
+// ============================================================
+// INSPECTION (Phase C1) - every check group on every machine, with photos.
+// The check points (about 400) are downloaded once and kept on the phone.
+// Answers and photos are saved on the phone first and uploaded in the
+// background, so the inspection works with weak or no network.
+// Two people can inspect the same machine at once on different groups.
+// ============================================================
+let inspPack = null;       // { points, walkShots, machines, canSubmit, ... }
+let inspState = {};        // machine -> state from the server
+let inspMachine = null;    // machine open on screen
+let inspGroupCtx = null;   // { group, openedAt }
+let inspPhotoCtx = null;   // { kind, key }
+let inspUploading = false, inspPhotoUploading = false;
+
+function inspQKey() { return "insp_q_" + (currentUser || ""); }
+function inspQ() { try { return JSON.parse(localStorage.getItem(inspQKey()) || "[]"); } catch (e) { return []; } }
+function inspSaveQ(q) { try { localStorage.setItem(inspQKey(), JSON.stringify(q)); } catch (e) { showToast("Phone storage full - upload now."); } }
+
+// ---- photo store on the phone (IndexedDB: holds photos until they are uploaded) ----
+function inspDb() {
+  return new Promise((res, rej) => {
+    const r = indexedDB.open("wwa_photos", 1);
+    r.onupgradeneeded = () => r.result.createObjectStore("photos", { keyPath: "clientId" });
+    r.onsuccess = () => res(r.result);
+    r.onerror = () => rej(r.error);
+  });
+}
+async function inspDbOp(mode, fn) {
+  const db = await inspDb();
+  return new Promise((res, rej) => {
+    const tx = db.transaction("photos", mode);
+    const out = fn(tx.objectStore("photos"));
+    tx.oncomplete = () => res(out && out.result !== undefined ? out.result : out);
+    tx.onerror = () => rej(tx.error);
+  });
+}
+async function inspPhotosWaiting() { try { return (await inspDbOp("readonly", s => s.getAll())) || []; } catch (e) { return []; } }
+
+// ---- open the module ----
+async function openInspectionList(force) {
+  const alertEl = document.getElementById("alert-insp-list");
+  if (!inspPack) { const c = pcacheLoad("insp_pack_" + currentUser); if (c && c.v) inspPack = c.v; }
+  if (inspPack) renderInspectionList();
+  else document.getElementById("insp-list").innerHTML = '<div class="notif-empty">Loading check points...</div>';
+  inspUploadAll(true);
+  try {
+    const data = await callApi("getInspectionPack", { force: !!force, knownPointsVersion: inspPack && inspPack.points ? inspPack.pointsVersion : "" });
+    if (!data.success) { showAlert(alertEl, "error", data.error || "Could not load."); return; }
+    if (!data.points && inspPack) data.points = inspPack.points;
+    inspPack = data;
+    pcacheSave("insp_pack_" + currentUser, data);
+    hideAlert(alertEl);
+    renderInspectionList();
+  } catch (e) {
+    if (!inspPack) showAlert(alertEl, "error", "No connection. Open again when you have network (only the first time needs it).");
+    else showAlert(alertEl, "info", "Offline - working from the saved check points. Answers and photos stay on this phone.");
+  }
+}
+
+function renderInspectionList() {
+  const list = document.getElementById("insp-list");
+  const q = inspQ();
+  let h = "";
+  (inspPack.machines || []).forEach(m => {
+    const i = m.inspection;
+    const pend = q.filter(a => a.machine === m.machineNumber).length;
+    const status = !i ? '<span class="wb-cant">Not started</span>'
+      : i.status === "Submitted" ? '<span style="color:var(--success);font-weight:700;font-size:12px">✔ Submitted · ' + i.findings + ' problem(s)</span>'
+      : '<span class="wb-need">' + i.done + '/' + i.total + ' groups · ' + i.findings + ' problem(s)</span>';
+    h += '<div class="wb-inv" style="cursor:pointer" onclick="openInspection(\'' + escHtml(m.machineNumber) + '\')"><div><b>' + escHtml(m.machineNumber) + '</b> <span class="wb-muted">' +
+      escHtml(m.model) + ' · ' + escHtml(m.bay || "-") + '</span><div>' + status + (pend ? ' <span class="wb-muted">⏳ ' + pend + ' not uploaded</span>' : '') + '</div></div><div class="wb-muted">&rsaquo;</div></div>';
+  });
+  list.innerHTML = h || '<div class="notif-empty">No machines in the workshop.</div>';
+  inspRenderUploadBtn();
+}
+
+async function inspRenderUploadBtn() {
+  const n = inspQ().length + (await inspPhotosWaiting()).length;
+  ["insp-up1", "insp-up2"].forEach(id => {
+    const b = document.getElementById(id);
+    if (!b) return;
+    b.textContent = n ? "⬆ Upload " + n : "✔ Saved";
+    b.classList.toggle("wb-up-pending", n > 0);
+  });
+}
+
+async function openInspection(mn) {
+  inspMachine = mn;
+  showScreen("screen-insp");
+  hideAlert(document.getElementById("alert-insp"));
+  const c = pcacheLoad("insp_state_" + mn);
+  if (c && c.v) inspState[mn] = c.v;
+  renderInspection();
+  try {
+    const data = await callApi("getInspection", { machine: mn });
+    if (data.success) { inspState[mn] = data.state; pcacheSave("insp_state_" + mn, data.state); renderInspection(); }
+  } catch (e) { /* offline: the saved state is shown */ }
+}
+
+function inspMachineInfo() { return (inspPack.machines || []).filter(m => m.machineNumber === inspMachine)[0] || { machineNumber: inspMachine }; }
+
+// Local view = server answers + answers waiting on this phone.
+function inspLocal() {
+  const st = inspState[inspMachine] || { groups: {}, findings: [], photos: [], inspection: null };
+  const groups = Object.assign({}, st.groups);
+  let findings = st.findings.slice();
+  let drive = st.inspection ? st.inspection.drive : "", trans = st.inspection ? st.inspection.transmission : "";
+  const pending = {};
+  inspQ().filter(a => a.machine === inspMachine).forEach(a => {
+    if (a.drive) drive = a.drive;
+    if (a.transmission) trans = a.transmission;
+    if (!a.group) return;
+    groups[a.group] = { result: a.result === "OK" ? "All OK" : a.result === "NA" ? "N/A" : "Problems found", problems: (a.problems || []).length, by: currentUser, at: a.answeredAt };
+    findings = findings.filter(f => f.group !== a.group).concat((a.problems || []).map(p => ({ issueId: p.issueId, group: a.group, note: p.note || "", photos: 0, by: currentUser })));
+    pending[a.group] = true;
+  });
+  if (!drive || !trans) {
+    const model = (inspMachineInfo().model || "").toUpperCase();
+    if (!drive) drive = model.indexOf("4WD") !== -1 ? "4WD" : model.indexOf("2WD") !== -1 ? "2WD" : "";
+    if (!trans) trans = model.indexOf("AMT") !== -1 ? "AMT" : / AT\b|AUTO/.test(model) ? "AT" : "Manual";
+  }
+  return { st: st, groups: groups, findings: findings, drive: drive, trans: trans, pending: pending, submitted: st.inspection && st.inspection.status === "Submitted" };
+}
+
+function inspApplies(p, drive, trans) {
+  if (p.drive && p.drive !== "All" && drive && p.drive.toUpperCase() !== drive.toUpperCase()) return false;
+  if (p.trans && p.trans !== "All" && p.trans.toUpperCase() !== (trans || "Manual").toUpperCase()) return false;
+  return true;
+}
+function inspPhotoNeeded(p) { return p.photo && p.value > (inspPack.photoMinValue || 1000); }
+
+async function renderInspection() {
+  const L = inspLocal();
+  const m = inspMachineInfo();
+  const waitingPhotos = (await inspPhotosWaiting()).filter(p => p.machine === inspMachine);
+  const photoCount = (kind, key) => L.st.photos.filter(p => p.kind === kind && p.key === key).length + waitingPhotos.filter(p => p.kind === (kind === "Walk-around" ? "walk" : "finding") && p.key === key).length;
+  const pts = (inspPack.points || []).filter(p => inspApplies(p, L.drive, L.trans));
+  const groups = [];
+  pts.forEach(p => { if (groups.indexOf(p.group) === -1) groups.push(p.group); });
+  const done = groups.filter(g => L.groups[g]).length;
+  const walkDone = inspPack.walkShots.filter(s => photoCount("Walk-around", s) > 0).length;
+  const lock = L.submitted ? " disabled" : "";
+
+  let h = '<h3 style="margin:0">' + escHtml(inspMachine) + ' <span class="wb-muted">' + escHtml(m.model || "") + ' · ' + escHtml(m.bay || "") + '</span></h3>';
+  if (L.submitted) h += '<div class="alert success" style="display:block">✔ Submitted by ' + escHtml(L.st.inspection.startedBy || "") + '. The estimate comes in the next step.</div>';
+  h += '<div class="wb-seg" style="margin-top:10px">' + ["2WD", "4WD"].map(d => '<button class="' + (L.drive === d ? "on" : "") + '"' + lock + ' onclick="inspSetType(\'drive\',\'' + d + '\')">' + d + '</button>').join("") + '</div>' +
+    '<div class="wb-seg">' + ["Manual", "AT", "AMT"].map(t => '<button class="' + (L.trans === t ? "on" : "") + '"' + lock + ' onclick="inspSetType(\'transmission\',\'' + t + '\')">' + t + '</button>').join("") + '</div>';
+  if (!L.drive || !L.trans) h += '<div class="wb-warn">Choose drive and transmission first - some check points depend on them.</div>';
+  h += '<div class="task-count-text">' + done + '/' + groups.length + ' groups · ' + L.findings.length + ' problem(s) · walk-around ' + walkDone + '/' + inspPack.walkShots.length + '</div>' +
+    '<div class="insp-bar"><div style="width:' + Math.round(100 * (done + walkDone) / Math.max(1, groups.length + inspPack.walkShots.length)) + '%"></div></div>';
+
+  h += '<div class="wb-section">📷 Walk-around photos</div><div class="insp-shots">' + inspPack.walkShots.map(s => {
+    const n = photoCount("Walk-around", s);
+    return '<button class="insp-shot ' + (n ? "ok" : "") + '"' + lock + ' onclick="inspTakePhoto(\'walk\',\'' + escHtml(s) + '\')">' + (n ? "✔ " : "📷 ") + escHtml(s) + '</button>';
+  }).join("") + '</div>';
+
+  let lastSection = "";
+  groups.forEach(g => {
+    const gp = pts.filter(p => p.group === g);
+    const sec = gp[0].section;
+    if (sec !== lastSection) { h += '<div class="wb-section">' + escHtml(sec) + '</div>'; lastSection = sec; }
+    const a = L.groups[g];
+    const needPhotos = L.findings.filter(f => f.group === g).filter(f => { const p = gp.filter(x => x.id === f.issueId)[0]; return p && inspPhotoNeeded(p) && photoCount("Problem", f.issueId) === 0; }).length;
+    const cls = !a ? "" : a.result === "All OK" ? "green" : "red";
+    const label = !a ? '○ Not checked' : a.result === "All OK" ? '✔ All OK' : a.result === "N/A" ? 'N/A' : '⚠ ' + a.problems + ' problem(s)';
+    h += '<div class="insp-group ' + cls + '" onclick="inspOpenGroup(\'' + escHtml(g).replace(/'/g, "\\'") + '\')"><div><b>' + escHtml(g) + '</b><div class="wb-muted">' + gp.length + ' points' +
+      (a && a.by && a.by !== currentUser ? ' · by ' + escHtml(a.by) : '') + (L.pending[g] ? ' · ⏳' : '') + '</div>' +
+      (needPhotos ? '<div class="wb-cant">📷 ' + needPhotos + ' photo(s) needed</div>' : '') + '</div><div class="insp-glabel">' + label + '</div></div>';
+  });
+  if (!L.submitted && inspPack.canSubmit) h += '<div class="alert" id="alert-insp-submit" style="white-space:pre-line"></div><button class="btn btn-primary" onclick="inspSubmit()">Submit inspection</button>';
+  document.getElementById("insp-body").innerHTML = h;
+  inspRenderUploadBtn();
+}
+
+function inspSetType(field, val) {
+  const a = { clientId: wbNewId(), machine: inspMachine };
+  a[field] = val;
+  const q = inspQ(); q.push(a); inspSaveQ(q);
+  renderInspection();
+  inspUploadAll(true);
+}
+
+// ---- one check group ----
+async function inspOpenGroup(g) {
+  const L = inspLocal();
+  if (!L.drive || !L.trans) { showToast("Choose drive and transmission first."); return; }
+  const pts = inspPack.points.filter(p => p.group === g && inspApplies(p, L.drive, L.trans));
+  const found = {};
+  L.findings.filter(f => f.group === g).forEach(f => found[f.issueId] = f);
+  inspGroupCtx = { group: g, openedAt: Date.now() };
+  const waitingPhotos = (await inspPhotosWaiting()).filter(p => p.machine === inspMachine);
+  const cnt = id => L.st.photos.filter(p => p.kind === "Problem" && p.key === id).length + waitingPhotos.filter(p => p.kind === "finding" && p.key === id).length;
+  const lock = L.submitted ? " disabled" : "";
+  let h = '<h3>' + escHtml(g) + '</h3><div class="wb-muted">Tick every problem you find. Nothing wrong? Tap All OK.</div>';
+  pts.forEach(p => {
+    const f = found[p.id];
+    const need = inspPhotoNeeded(p);
+    h += '<div class="insp-pt"><label class="wb-check" style="margin:0 !important"><input type="checkbox" class="insp-cb" data-id="' + p.id + '"' + (f ? " checked" : "") + lock +
+      ' onchange="this.closest(\'.insp-pt\').querySelector(\'.insp-extra\').style.display=this.checked?\'block\':\'none\'"> <span>' + escHtml(p.problem) +
+      ' <span class="wb-muted">' + escHtml(p.prio) + (p.value ? ' · ~Rs ' + p.value.toLocaleString("en-IN") : '') + '</span></span></label>' +
+      '<div class="insp-extra" style="display:' + (f ? "block" : "none") + '"><input type="text" class="insp-note" maxlength="200" placeholder="Note (optional)" value="' + escHtml(f ? f.note : "") + '"' + lock + '>' +
+      '<button class="btn btn-outline wb-small" style="margin-top:6px !important"' + lock + ' onclick="inspTakePhoto(\'finding\',\'' + p.id + '\')">📷 Photo (' + cnt(p.id) + '/' + inspPack.maxPhotos + ')' +
+      (need ? ' · required' : '') + '</button></div></div>';
+  });
+  if (!L.submitted) h += '<div class="alert" id="alert-wb-sheet"></div><div class="wb-seg"><button onclick="inspSaveGroup(\'OK\')">✔ All OK</button><button class="on" onclick="inspSaveGroup(\'Problems\')">Save problems</button></div>';
+  h += '<button class="btn btn-outline" onclick="wbCloseSheet()">Close</button>';
+  document.getElementById("wb-sheet-body").innerHTML = h;
+  document.getElementById("wb-sheet").classList.add("show");
+}
+
+function inspSaveGroup(result) {
+  const probs = [];
+  document.querySelectorAll("#wb-sheet-body .insp-pt").forEach(el => {
+    const cb = el.querySelector(".insp-cb");
+    if (cb.checked) probs.push({ issueId: cb.dataset.id, note: el.querySelector(".insp-note").value.trim() });
+  });
+  if (result === "OK" && probs.length) { showAlert(document.getElementById("alert-wb-sheet"), "error", "You ticked problems - tap Save problems, or untick them for All OK."); return; }
+  if (result === "Problems" && !probs.length) { showAlert(document.getElementById("alert-wb-sheet"), "error", "Tick at least one problem, or tap All OK."); return; }
+  const q = inspQ();
+  q.push({ clientId: wbNewId(), machine: inspMachine, group: inspGroupCtx.group, result: result, problems: probs,
+    seconds: Math.round((Date.now() - inspGroupCtx.openedAt) / 1000), answeredAt: Date.now() });
+  inspSaveQ(q);
+  wbCloseSheet();
+  renderInspection();
+  inspUploadAll(true);
+}
+
+// ---- photos: compress on the phone (about 1280 px, JPEG) and queue ----
+function inspTakePhoto(kind, key) {
+  inspPhotoCtx = { kind: kind, key: key };
+  const inp = document.getElementById("insp-cam");
+  inp.value = "";
+  inp.click();
+}
+async function inspPhotoChosen(inp) {
+  const file = inp.files && inp.files[0];
+  if (!file || !inspPhotoCtx) return;
+  const ctx = inspPhotoCtx;
+  try {
+    const base64 = await inspCompress(file);
+    const all = await inspPhotosWaiting();
+    const L = inspLocal();
+    const already = L.st.photos.filter(p => p.key === ctx.key).length + all.filter(p => p.machine === inspMachine && p.key === ctx.key).length;
+    if (ctx.kind === "finding" && already >= inspPack.maxPhotos) { showToast("Maximum " + inspPack.maxPhotos + " photos for one problem."); return; }
+    await inspDbOp("readwrite", s => s.put({ clientId: wbNewId(), machine: inspMachine, kind: ctx.kind, key: ctx.key, n: already + 1, takenAt: Date.now(), base64: base64 }));
+    showToast("Photo saved on the phone.");
+    if (document.getElementById("wb-sheet").classList.contains("show") && inspGroupCtx) inspOpenGroup(inspGroupCtx.group);
+    renderInspection();
+    inspUploadPhotos();
+  } catch (e) { showToast("Could not read the photo: " + e.message); }
+}
+function inspCompress(file) {
+  return new Promise((res, rej) => {
+    const img = new Image();
+    img.onload = () => {
+      const max = 1280, scale = Math.min(1, max / Math.max(img.width, img.height));
+      const c = document.createElement("canvas");
+      c.width = Math.round(img.width * scale); c.height = Math.round(img.height * scale);
+      c.getContext("2d").drawImage(img, 0, 0, c.width, c.height);
+      URL.revokeObjectURL(img.src);
+      res(c.toDataURL("image/jpeg", 0.7).split(",")[1]);
+    };
+    img.onerror = () => rej(new Error("not an image"));
+    img.src = URL.createObjectURL(file);
+  });
+}
+
+// ---- uploads: answers in one batch per machine, photos one by one in the background ----
+async function inspUploadAll(quiet) {
+  await inspUploadAnswers(quiet);
+  inspUploadPhotos();
+}
+async function inspUploadAnswers(quiet) {
+  const q = inspQ();
+  if (!q.length || inspUploading) return;
+  inspUploading = true;
+  try {
+    const machines = [];
+    q.forEach(a => { if (machines.indexOf(a.machine) === -1) machines.push(a.machine); });
+    for (const mn of machines) {
+      const mine = q.filter(a => a.machine === mn);
+      const drive = mine.filter(a => a.drive).map(a => a.drive).pop() || "";
+      const trans = mine.filter(a => a.transmission).map(a => a.transmission).pop() || "";
+      const groups = mine.filter(a => a.group);
+      const data = await callApi("syncInspection", { machine: mn, drive: drive, transmission: trans, groups: groups });
+      if (!data.success) { if (!quiet) showAlert(document.getElementById("alert-insp"), "error", data.error || "Upload failed."); continue; }
+      const sent = {};
+      mine.forEach(a => sent[a.clientId] = true);
+      const failed = (data.results || []).filter(r => !r.ok);
+      inspSaveQ(inspQ().filter(a => !sent[a.clientId]));
+      if (failed.length) showAlert(document.getElementById("alert-insp"), "error", failed.map(r => r.error).join("\n"));
+      inspState[mn] = data.state;
+      pcacheSave("insp_state_" + mn, data.state);
+    }
+    if (!quiet) showToast("Answers uploaded.");
+  } catch (e) {
+    if (!quiet) showAlert(document.getElementById("alert-insp"), "info", "No connection - answers are kept on this phone.");
+  } finally {
+    inspUploading = false;
+    if (document.getElementById("screen-insp").classList.contains("active")) renderInspection();
+    else if (inspPack && document.getElementById("screen-insp-list").classList.contains("active")) renderInspectionList();
+  }
+}
+async function inspUploadPhotos() {
+  if (inspPhotoUploading) return;
+  inspPhotoUploading = true;
+  try {
+    let list = await inspPhotosWaiting();
+    for (const p of list) {
+      const data = await callApi("uploadInspectionPhoto", p);
+      if (!data.success) { showToast("Photo not uploaded: " + (data.error || "")); break; }
+      await inspDbOp("readwrite", s => s.delete(p.clientId));
+      const st = inspState[p.machine];
+      if (st) st.photos.push({ kind: p.kind === "walk" ? "Walk-around" : "Problem", key: p.key, fileId: data.fileId, name: data.fileName || "" });
+      inspRenderUploadBtn();
+    }
+  } catch (e) { /* offline - retried on the next upload or when the module opens */ }
+  finally {
+    inspPhotoUploading = false;
+    if (inspMachine && document.getElementById("screen-insp").classList.contains("active")) renderInspection();
+  }
+}
+async function inspUploadNow() {
+  showBusyOverlay();
+  try { await inspUploadAnswers(false); await inspUploadPhotos(); } finally { hideBusyOverlay(); }
+}
+
+async function inspSubmit() {
+  const al = document.getElementById("alert-insp-submit");
+  showBusyOverlay();
+  try {
+    await inspUploadAnswers(true);
+    await inspUploadPhotos();
+    const waiting = (await inspPhotosWaiting()).filter(p => p.machine === inspMachine).length + inspQ().filter(a => a.machine === inspMachine).length;
+    if (waiting) { showAlert(al, "error", waiting + " answer(s)/photo(s) are still on the phone. Get network and try again."); return; }
+    if (!confirm("Submit the inspection for " + inspMachine + "? Answers can't be changed after this.")) return;
+    const data = await callApi("submitInspection", { machine: inspMachine });
+    if (!data.success) { showAlert(al, "error", data.error || "Could not submit."); return; }
+    if (data.state) { inspState[inspMachine] = data.state; pcacheSave("insp_state_" + inspMachine, data.state); }
+    showToast("Inspection submitted.");
+    renderInspection();
+    loadNotifications(true);
+  } catch (e) {
+    showAlert(al, "error", "No connection. Try again when you have network.");
+  } finally { hideBusyOverlay(); }
+}
+
 
 initApp();
 
