@@ -186,7 +186,7 @@
   /* ---- Workshop Board ---- */
   .wb-tabs { display:flex; gap:8px; margin-bottom: 10px; }
   .wb-up-pending { background: var(--warning) !important; color:#1a1a1a !important; border-color: var(--warning) !important; }
-  #alert-wboard { white-space: pre-line; }
+  #alert-wboard, #alert-sboard { white-space: pre-line; }
   .wb-section { font-size: 13px; font-weight:700; color: var(--accent); margin: 16px 0 8px; }
   .wb-grid { display:grid; grid-template-columns: 1fr 1fr; gap: 8px; }
   .wb-tile { background: var(--card); border:1px solid var(--border); border-left: 4px solid var(--muted); border-radius: 10px; padding: 10px; cursor:pointer; min-height: 70px; }
@@ -212,6 +212,10 @@
   #wb-sheet.show { display:flex; }
   #wb-sheet-body { background: var(--card); border:1px solid var(--border); border-radius: 16px 16px 0 0; width:100%; max-width: 480px; max-height: 85vh; overflow-y:auto; padding: 18px; }
   #wb-sheet-body h3 { margin: 0 0 4px; }
+  .wb-rw { border-left: 4px solid var(--warning); }
+  .wb-rw.late { border-left-color: var(--danger); }
+  .wb-rw-type { font-size: 12px; color: var(--warning); margin: 4px 0; font-weight:700; }
+  .wb-rw-tag { display:inline-block; font-size: 11px; font-weight:700; color: var(--warning); margin-top: 3px; }
 </style>
 </head>
 <body>
@@ -624,6 +628,16 @@
     <div class="alert" id="alert-wboard"></div>
     <div id="wb-body"></div>
   </div>
+  <!-- SCREEN: SALES BOARD -->
+  <div class="screen" id="screen-sboard">
+    <div class="topbar" style="margin-right:48px">
+      <button class="btn-outline" onclick="goHome()">&larr; Back</button>
+      <span class="page-title" style="flex:1">Sales Board</span>
+      <button class="btn-outline" id="sb-upload" onclick="wbUpload(false)">&#10004; Saved</button>
+    </div>
+    <div class="alert" id="alert-sboard"></div>
+    <div id="sb-body"></div>
+  </div>
   <div id="wb-sheet" onclick="if(event.target===this)wbCloseSheet()"><div id="wb-sheet-body"></div></div>
 
   <!-- SCREEN: UPLOAD INVOICES - bill list -->
@@ -812,7 +826,8 @@ const MODULE_META = {
   "Upload Invoices": { icon: "&#128206;", desc: "Attach invoice PDFs to Purchase Bills" },
   "Invoice Status": { icon: "&#129534;", desc: "View bills and update their payment status" },
   "Zoho Sync": { icon: "&#128260;", desc: "Run Zoho \u2192 Sheet syncs on demand" },
-  "Workshop Board": { icon: "&#127959;", desc: "Which machine is in which bay, working or stopped" }
+  "Workshop Board": { icon: "&#127959;", desc: "Which machine is in which bay, working or stopped" },
+  "Sales Board": { icon: "&#128181;", desc: "RFS / Booked / Sold machines and rework requests" }
 };
 
 // ============================================================
@@ -989,7 +1004,8 @@ const SCREEN_REFRESH_FUNCTIONS = {
   "screen-upload-invoices": () => openUploadInvoices(true),
   "screen-invoice-status": () => openInvoiceStatus(true),
   "screen-zoho-sync": () => loadZohoSyncStatus(),
-  "screen-wboard": () => openWorkshopBoard(true)
+  "screen-wboard": () => openWorkshopBoard(true),
+  "screen-sboard": () => openSalesBoard(true)
 };
 let currentScreenRefreshFn = null;
 
@@ -1386,6 +1402,10 @@ async function openModule(mod) {
     wbSwitchView("bays");
     showScreen("screen-wboard");
     await openWorkshopBoard(false);
+  } else if (mod === "Sales Board") {
+    hideAlert(document.getElementById("alert-sboard"));
+    showScreen("screen-sboard");
+    await openSalesBoard(false);
   } else if (mod === "Employee Incentive") {
     await loadIncentiveNames();
     resetIncentiveScreen();
@@ -4089,6 +4109,8 @@ let wbBoard = null;          // last board from the server
 let wbView = "bays";         // "bays" | "rollcall"
 let wbUploading = false;
 let wbSheetCtx = null;       // what the open pop-up is about
+let mvView = "workshop";     // which board is open: "workshop" | "sales" (both share one upload queue)
+let sbBoard = null;          // last Sales Board from the server
 
 function wbQueueKey() { return WB_QUEUE_PREFIX + (currentUser || ""); }
 function wbQueue() { try { return JSON.parse(localStorage.getItem(wbQueueKey()) || "[]"); } catch (e) { return []; } }
@@ -4096,6 +4118,7 @@ function wbSaveQueue(q) { try { localStorage.setItem(wbQueueKey(), JSON.stringif
 function wbNewId() { return Date.now().toString(36) + "-" + Math.random().toString(36).slice(2, 8); }
 
 async function openWorkshopBoard(force) {
+  mvView = "workshop";
   const alertEl = document.getElementById("alert-wboard");
   if (!wbBoard) {
     const c = pcacheLoad("wboard_" + currentUser);
@@ -4128,7 +4151,7 @@ async function wbUpload(quiet) {
   const alertEl = document.getElementById("alert-wboard");
   if (!quiet) showBusyOverlay();
   try {
-    const data = await callApi("syncMovement", { actions: q });
+    const data = await callApi("syncMovement", { actions: q, view: mvView });
     if (!data.success) { showAlert(alertEl, "error", data.error || "Upload failed."); wbUploading = false; if (!quiet) hideBusyOverlay(); return; }
     const done = {};
     const failed = [];
@@ -4144,14 +4167,17 @@ async function wbUpload(quiet) {
       hideAlert(alertEl);
       showToast(q.length + " change(s) uploaded.");
     }
-    if (data.board && data.board.success) wbSetBoard(data.board);
+    if (data.board && data.board.success) {
+      if (data.view === "sales") sbSetBoard(data.board); else wbSetBoard(data.board);
+    }
+    if (data.view === "sales") wbBoard = null; else sbBoard = null;   // the other board is re-downloaded when opened
     loadNotifications(true);
   } catch (e) {
     if (!quiet) showAlert(alertEl, "info", "No connection - your changes are kept on this phone. Upload again later.");
   } finally {
     wbUploading = false;
     if (!quiet) hideBusyOverlay();
-    renderWorkshopBoard();
+    if (mvView === "sales") renderSalesBoard(); else renderWorkshopBoard();
   }
   // taps made while this upload was running go up right after it
   if (wbQueue().length && navigator.onLine) setTimeout(() => wbUpload(true), 1500);
@@ -4159,7 +4185,9 @@ async function wbUpload(quiet) {
 
 function wbActionLabel(a) {
   if (a.type === "ROLLCALL") return "Roll-call";
-  const names = { BRING_IN: "Bring in", MOVE: "Move", SET_STATE: a.state || "State", PDI_DONE: "PDI Done", RFS: "RFS" };
+  const names = { BRING_IN: "Bring in", MOVE: "Move", SET_STATE: a.state || "State", PDI_DONE: "PDI Done", RFS: "RFS",
+    BOOKED: "Booked", BOOKING_CANCELLED: "Booking cancelled", DO_RECEIVED: "DO received", SOLD: "Sold",
+    REWORK_RAISE: "Rework request", REWORK_START: "Start rework", REWORK_DONE: "Rework done" };
   return (names[a.type] || a.type) + " " + (a.machine || "") + (a.toBay ? " → " + a.toBay : "");
 }
 
@@ -4170,7 +4198,7 @@ function wbQueueAction(a) {
   const q = wbQueue();
   q.push(a);
   wbSaveQueue(q);
-  renderWorkshopBoard();
+  if (mvView === "sales") renderSalesBoard(); else renderWorkshopBoard();
   if (navigator.onLine) wbUpload(true);
 }
 
@@ -4196,13 +4224,26 @@ function wbLocalView() {
         pending[it.machine] = true;
       });
       v.rollcall.done = true; v.rollcall.overdue = false; v.rollcall.by = currentUser; v.rollcall.pending = true;
-    } else {
+    } else if (a.type !== "REWORK_START") {
       const x = find(a.machine); if (!x) return;
       pending[a.machine] = true;
       if (a.type === "MOVE") x.bay = a.toBay;
       if (a.type === "SET_STATE") { x.workState = a.state; x.stopReason = a.state === "Stopped" ? a.reason : ""; x.stateSince = now; }
       if (a.type === "PDI_DONE") x.pdiDone = now;
       if (a.type === "RFS") v.machines = v.machines.filter(m => m.machineNumber !== a.machine);
+      if (a.type === "REWORK_DONE") {
+        v.machines = v.machines.filter(m => m.machineNumber !== a.machine);
+        v.rework = (v.rework || []).filter(r => !(r.machine === a.machine && r.status !== "Waiting for DO"));
+      }
+    }
+    if (a.type === "REWORK_START") {
+      const rws = (v.rework || []).filter(r => r.machine === a.machine && r.status === "Open");
+      rws.forEach(r => r.status = "In Progress");
+      if (!find(a.machine) && rws.length) {
+        v.machines.push({ machineNumber: a.machine, rcNo: rws[0].rcNo, model: rws[0].model, stage: "Rework", bay: a.toBay,
+          workState: "Working", stopReason: "", stateSince: now, salesStage: rws[0].salesStage });
+      }
+      pending[a.machine] = true;
     }
   });
   v.pending = pending;
@@ -4243,6 +4284,21 @@ function renderWorkshopBoard() {
       (v.rollcall.overdue ? "is late" : "due by " + v.rollcall.due) + ' → tap to start</div>';
   }
 
+  const rws = (v.rework || []).slice().sort((a, b) => (a.dueAt || 9e15) - (b.dueAt || 9e15));
+  if (rws.length) {
+    html += '<div class="wb-section">\uD83D\uDD27 Rework requests (' + rws.length + ')</div>';
+    rws.forEach(r => {
+      const late = r.dueAt && Date.now() > r.dueAt;
+      html += '<div class="card wb-rw ' + (late || r.type === "Urgent after-sale" ? "late" : "") + '"><div><b>' + escHtml(r.machine) + '</b> <span class="wb-muted">' +
+        escHtml(r.model || "") + ' \u00B7 ' + escHtml(r.salesStage || r.stageWhenRaised) + '</span></div>' +
+        '<div class="wb-rw-type">' + escHtml(r.type) + ' \u00B7 ' + escHtml(r.status) +
+        (r.dueAt ? ' \u00B7 due ' + new Date(r.dueAt).toLocaleString("en-IN", { day: "2-digit", month: "short", hour: "2-digit", minute: "2-digit" }) + (late ? " (late)" : "") : "") + '</div>' +
+        '<div>' + escHtml(r.request) + '</div><div class="wb-muted">by ' + escHtml(r.raisedBy) + '</div>' +
+        (v.perms.rework && r.status === "Open" ? '<button class="btn btn-outline wb-small" style="margin-top:8px !important" onclick="wbOpenReworkStart(\'' + escHtml(r.machine) + '\')">Start rework</button>' : '') +
+        '</div>';
+    });
+  }
+
   const byBay = {};
   inWs.forEach(x => { (byBay[x.bay || ""] = byBay[x.bay || ""] || []).push(x); });
   const noBay = byBay[""] || [];
@@ -4281,7 +4337,7 @@ function wbTile(code, x, v) {
   const cls = x.workState === "Working" ? "green" : (x.workState === "Stopped" ? "red" : "");
   return '<div class="wb-tile ' + cls + '" onclick="wbOpenMachine(\'' + escHtml(x.machineNumber) + '\')">' +
     '<div class="wb-code">' + escHtml(code || "?") + (v.pending[x.machineNumber] ? ' <span title="not uploaded yet">⏳</span>' : '') + '</div>' +
-    '<div class="wb-mn">' + escHtml(x.machineNumber) + '</div>' +
+    '<div class="wb-mn">' + escHtml(x.machineNumber) + (x.stage === "Rework" ? ' <span class="wb-rw-tag">\uD83D\uDD27 Rework</span>' : '') + '</div>' +
     '<div class="wb-muted">' + escHtml(x.model || "") + '</div>' +
     '<div class="wb-state">' + (x.workState === "Working" ? "🟢 Working" : x.workState === "Stopped" ? "🔴 " + escHtml(x.stopReason) : "⚪ Not set") +
     (x.stateSince ? ' · ' + wbAgo(x.stateSince) : '') + '</div>' +
@@ -4327,10 +4383,17 @@ function wbOpenMachine(mn) {
       '<input type="text" id="wb-note" maxlength="200" placeholder="Note (needed for Other)">' +
       '<button class="btn btn-danger" onclick="wbDoState(\'Stopped\')">Save as Stopped</button></div>';
   }
-  if (p.pdi && !x.pdiDone) h += '<button class="btn btn-outline" onclick="wbDoSimple(\'PDI_DONE\')">✔ Mark PDI Done</button>';
+  if (x.stage === "Rework") {
+    const mine = (v.rework || []).filter(r => r.machine === mn && r.status !== "Waiting for DO");
+    h += '<div class="wb-section">\uD83D\uDD27 Rework</div>' + mine.map(r => '<div class="wb-muted">\u2022 ' + escHtml(r.type) + ': ' + escHtml(r.request) + '</div>').join("");
+    if (p.rework) h += '<label>What was done</label><input type="text" id="wb-rw-note" maxlength="300" placeholder="e.g. AC blower replaced">' +
+      '<button class="btn btn-success" onclick="wbDoReworkDone()">Rework done (leaves the workshop)</button>';
+  } else {
+  if (p.pdi && !x.pdiDone) h += '<button class="btn btn-outline" onclick="wbDoSimple(\'PDI_DONE\')">\u2714 Mark PDI Done</button>';
   if (p.rfs) h += x.pdiDone ? '<button class="btn btn-success" onclick="wbDoSimple(\'RFS\')">Mark RFS (leaves the workshop)</button>'
                             : '<div class="wb-muted" style="margin-top:12px">RFS is possible after PDI Done.</div>';
-  if (!p.move && !p.status && !p.pdi && !p.rfs) h += '<div class="wb-muted" style="margin-top:12px">You can view only.</div>';
+  }
+  if (!p.move && !p.status && !p.pdi && !p.rfs && !p.rework) h += '<div class="wb-muted" style="margin-top:12px">You can view only.</div>';
   h += '<div class="alert" id="alert-wb-sheet"></div><button class="btn btn-outline" onclick="wbCloseSheet()">Close</button>';
   document.getElementById("wb-sheet-body").innerHTML = h;
   document.getElementById("wb-sheet").classList.add("show");
@@ -4376,6 +4439,159 @@ function wbOpenBringIn(mn) {
     '<button class="btn btn-outline" onclick="wbCloseSheet()">Cancel</button>';
   document.getElementById("wb-sheet").classList.add("show");
 }
+function wbOpenReworkStart(mn) {
+  const v = wbLocalView();
+  const inWs = v.machines.filter(m => m.machineNumber === mn)[0];
+  wbSheetCtx = { machine: mn };
+  const r = (v.rework || []).filter(x => x.machine === mn)[0] || {};
+  document.getElementById("wb-sheet-body").innerHTML = '<h3>Start rework ' + escHtml(mn) + '</h3>' +
+    '<div class="wb-muted">' + escHtml(r.type || "") + ': ' + escHtml(r.request || "") + '</div>' +
+    (inWs ? '<div class="wb-muted" style="margin-top:8px">Already in ' + escHtml(inWs.bay || "the workshop") + '.</div>'
+          : '<label>Bring into</label><select id="wb-rw-bay">' + wbFreeBayOptions(v, mn, r.type === "Urgent after-sale" ? "FIELD" : "") + '</select>' +
+            '<div class="wb-muted">Choose FIELD if the work is done at the customer site.</div>') +
+    '<button class="btn btn-primary" onclick="wbDoReworkStart(' + (inWs ? 'true' : 'false') + ')">Start</button>' +
+    '<button class="btn btn-outline" onclick="wbCloseSheet()">Cancel</button>';
+  document.getElementById("wb-sheet").classList.add("show");
+}
+function wbDoReworkStart(already) {
+  const a = { type: "REWORK_START", machine: wbSheetCtx.machine };
+  if (!already) a.toBay = document.getElementById("wb-rw-bay").value;
+  wbQueueAction(a);
+  wbCloseSheet();
+}
+function wbDoReworkDone() {
+  const note = document.getElementById("wb-rw-note").value.trim();
+  if (!note) { showAlert(document.getElementById("alert-wb-sheet"), "error", "Write what was done."); return; }
+  wbQueueAction({ type: "REWORK_DONE", machine: wbSheetCtx.machine, note: note });
+  wbCloseSheet();
+}
+
+// ============================================================
+// SALES BOARD (Phase B2) - RFS, Booked and recently Sold machines.
+// Sales marks Booked / Booking cancelled / DO received / Sold; the Sales
+// Manager raises rework for the Workshop Manager. Same phone queue and
+// upload as the Workshop Board.
+// ============================================================
+async function openSalesBoard(force) {
+  mvView = "sales";
+  const alertEl = document.getElementById("alert-sboard");
+  if (!sbBoard) {
+    const c = pcacheLoad("sboard_" + currentUser);
+    if (c && c.v) sbBoard = c.v;
+  }
+  if (sbBoard) renderSalesBoard();
+  else document.getElementById("sb-body").innerHTML = '<div class="notif-empty">Loading...</div>';
+  if (wbQueue().length) { await wbUpload(true); if (sbBoard) return; }
+  try {
+    const data = await callApi("getSalesBoard", { knownVersion: (!force && sbBoard) ? sbBoard.version : "" });
+    if (data.success && !data.notModified) { sbSetBoard(data); hideAlert(alertEl); }
+    else if (data.success) hideAlert(alertEl);
+    else showAlert(alertEl, "error", data.error || "Could not load the Sales Board.");
+  } catch (e) {
+    if (!sbBoard) showAlert(alertEl, "error", "No connection. Open it again when you have network.");
+    else showAlert(alertEl, "info", "Offline - showing the last saved list. Your changes are kept on this phone.");
+  }
+}
+
+function sbSetBoard(board) {
+  sbBoard = board;
+  pcacheSave("sboard_" + currentUser, board);
+  renderSalesBoard();
+}
+
+function sbLocalView() {
+  if (!sbBoard) return null;
+  const v = JSON.parse(JSON.stringify(sbBoard));
+  const now = Date.now();
+  const pending = {};
+  wbQueue().forEach(a => {
+    const x = v.machines.filter(m => m.machineNumber === a.machine)[0];
+    if (!x) return;
+    pending[a.machine] = true;
+    if (a.type === "BOOKED") { x.salesStage = "Booked"; x.bookedAt = now; x.doReceived = null; }
+    if (a.type === "BOOKING_CANCELLED") { x.salesStage = "RFS"; x.bookedAt = null; x.doReceived = null; }
+    if (a.type === "DO_RECEIVED") { x.doReceived = now; x.rework.forEach(r => { if (r.status === "Waiting for DO") r.status = "Open"; }); }
+    if (a.type === "SOLD") { x.salesStage = "Sold"; x.soldAt = now; }
+    if (a.type === "REWORK_RAISE") x.rework.push({ type: "(not uploaded)", request: a.text, status: "Not uploaded", raisedAt: now });
+  });
+  v.pending = pending;
+  return v;
+}
+
+function sbDays(ts) { return ts ? Math.max(0, Math.floor((Date.now() - ts) / 86400000)) + " d" : ""; }
+
+function renderSalesBoard() {
+  const qn = wbQueue().length;
+  const up = document.getElementById("sb-upload");
+  up.textContent = qn ? "⬆ Upload " + qn : "✔ Saved";
+  up.classList.toggle("wb-up-pending", qn > 0);
+  const v = sbLocalView();
+  const body = document.getElementById("sb-body");
+  if (!v) return;
+  const groups = [["RFS", "Ready for sale"], ["Booked", "Booked"], ["Sold", "Sold (last " + v.soldVisibleDays + " days)"]];
+  let h = "";
+  groups.forEach(g => {
+    const list = v.machines.filter(x => x.salesStage === g[0]);
+    h += '<div class="wb-section">' + g[1] + ' (' + list.length + ')</div>';
+    if (!list.length) { h += '<div class="wb-empty-line">None</div>'; return; }
+    list.forEach(x => {
+      const open = x.rework.filter(r => ["Open", "In Progress", "Waiting for DO", "Not uploaded"].indexOf(r.status) !== -1);
+      const since = g[0] === "RFS" ? x.rfsDate : g[0] === "Booked" ? x.bookedAt : x.soldAt;
+      h += '<div class="wb-inv" onclick="sbOpenMachine(\'' + escHtml(x.machineNumber) + '\')" style="cursor:pointer"><div>' +
+        '<b>' + escHtml(x.machineNumber) + '</b>' + (v.pending[x.machineNumber] ? ' ⏳' : '') + ' <span class="wb-muted">' + escHtml(x.model) + ' · ' + escHtml(x.rcNo) + '</span>' +
+        '<div class="wb-muted">' + (since ? g[0] + ' for ' + sbDays(since) : '') +
+        (g[0] === "Booked" ? (x.doReceived ? ' · ✔ DO received' : ' · DO pending') : '') + '</div>' +
+        (x.stage === "Rework" ? '<div class="wb-rw-tag">🔧 In rework</div>' : open.length ? '<div class="wb-rw-tag">🔧 ' + open.length + ' rework request(s)</div>' : '') +
+        '</div><div class="wb-muted">&rsaquo;</div></div>';
+    });
+  });
+  h += '<div class="task-count-text">Your role: ' + escHtml(v.role || "-") + '</div>';
+  body.innerHTML = h;
+}
+
+function sbOpenMachine(mn) {
+  const v = sbLocalView();
+  const x = v.machines.filter(m => m.machineNumber === mn)[0];
+  if (!x) return;
+  const p = v.perms;
+  wbSheetCtx = { machine: mn };
+  let h = '<h3>' + escHtml(mn) + ' <span class="wb-muted">' + escHtml(x.model) + '</span></h3><div class="wb-muted">' + escHtml(x.rcNo) + ' · ' + escHtml(x.salesStage) +
+    (x.stage === "Rework" ? ' · 🔧 in rework (' + escHtml(x.bay) + ')' : '') + '</div>';
+  if (p.salesStatus) {
+    if (x.salesStage === "RFS") h += '<button class="btn btn-primary" onclick="sbDo(\'BOOKED\')">Mark Booked</button>';
+    if (x.salesStage === "Booked") h += '<button class="btn btn-outline" onclick="sbDo(\'BOOKING_CANCELLED\')">Booking cancelled → back to RFS</button>';
+    if (x.salesStage === "RFS" || x.salesStage === "Booked") h += '<button class="btn btn-success" onclick="sbDo(\'SOLD\')">Mark Sold</button>';
+  }
+  if (p.doReceived && x.salesStage === "Booked" && !x.doReceived) h += '<button class="btn btn-outline" onclick="sbDo(\'DO_RECEIVED\')">✔ DO received</button>';
+  if (p.raiseRework) {
+    const rule = (v.reworkRules || {})[x.salesStage] || {};
+    const when = x.salesStage === "Booked" ? (x.doReceived ? "done within " + rule.days + " day(s)" : "starts after DO, then " + rule.days + " day(s)") : "done within " + rule.days + " day(s)";
+    h += '<label>Raise rework</label><div class="wb-muted">' + escHtml(rule.type || "") + ' · ' + when + '</div>' +
+      '<textarea id="sb-rw-text" rows="3" maxlength="500" placeholder="What needs to be done?" style="width:100%;margin-top:8px;padding:10px;border-radius:10px;border:1px solid var(--border);background:var(--bg);color:var(--text);font-size:14px"></textarea>' +
+      '<button class="btn btn-danger" onclick="sbRaiseRework()">Send to Workshop Manager</button>';
+  }
+  if (x.rework.length) {
+    h += '<div class="wb-section">Rework</div>' + x.rework.map(r => '<div class="wb-muted" style="margin-bottom:6px">• <b>' + escHtml(r.status) + '</b> · ' + escHtml(r.type) + ': ' + escHtml(r.request) +
+      (r.doneNote ? '<br>→ ' + escHtml(r.doneNote) : '') + '</div>').join("");
+  }
+  h += '<div class="alert" id="alert-wb-sheet"></div><button class="btn btn-outline" onclick="wbCloseSheet()">Close</button>';
+  document.getElementById("wb-sheet-body").innerHTML = h;
+  document.getElementById("wb-sheet").classList.add("show");
+}
+function sbDo(type) {
+  const msg = { BOOKED: "Mark as Booked?", BOOKING_CANCELLED: "Booking cancelled - put back to RFS?", SOLD: "Mark as Sold? It disappears from this list after 3 days.", DO_RECEIVED: "DO received?" }[type];
+  if (!confirm(wbSheetCtx.machine + ": " + msg)) return;
+  wbQueueAction({ type: type, machine: wbSheetCtx.machine });
+  wbCloseSheet();
+}
+function sbRaiseRework() {
+  const t = document.getElementById("sb-rw-text").value.trim();
+  if (t.length < 5) { showAlert(document.getElementById("alert-wb-sheet"), "error", "Describe the work needed."); return; }
+  wbQueueAction({ type: "REWORK_RAISE", machine: wbSheetCtx.machine, text: t });
+  wbCloseSheet();
+  showToast("Rework request saved - it goes to the Workshop Manager.");
+}
+
 function wbDoBringIn() {
   wbQueueAction({ type: "BRING_IN", machine: wbSheetCtx.machine, toBay: document.getElementById("wb-in-bay").value });
   wbCloseSheet();
