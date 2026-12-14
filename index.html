@@ -233,7 +233,11 @@
   .im-mc { padding: 10px 12px; margin-bottom: 8px; }
   .im-head { display:flex; justify-content:space-between; align-items:center; cursor:pointer; }
   .im-line { border-top: 1px solid var(--border); padding: 8px 0; }
-  .im-line select { margin-top: 6px; font-size: 13px; }
+  .im-pick { margin-top: 6px; padding: 9px 11px; border: 1px dashed var(--border); border-radius: 10px; font-size: 13px; cursor: pointer; }
+  .im-pick.done { border-style: solid; color: #4ade80; }
+  .im-opt { padding: 9px 4px; border-bottom: 1px solid var(--border); cursor: pointer; }
+  .im-tag { font-size: 11px; color: var(--muted); border: 1px solid var(--border); border-radius: 8px; padding: 0 6px; margin-left: 4px; }
+  .im-q { margin: 10px 0 4px; }
   .im-line.late b { color: #f87171; }
   .im-line.chosen { opacity: .9; }
   .im-ok { color: #4ade80; font-size: 13px; margin-top: 4px; }
@@ -916,7 +920,7 @@ const MODULE_META = {
   "Sales Board": { icon: "&#128181;", desc: "RFS / Booked / Sold machines and rework requests" },
   "Inspection": { icon: "&#128269;", desc: "Inspect every check group, with photos" },
   "Estimates": { icon: "&#129534;", desc: "Approve the refurb estimate from the inspection" },
-  "Item Matching": { icon: "&#128279;", desc: "Match each Zoho part to the job it was used for" }
+  "Item Matching": { icon: "&#128279;", desc: "Match each Zoho part to the problem and solution it was used for" }
 };
 
 // ============================================================
@@ -5390,7 +5394,7 @@ async function estSendBack() {
 
 
 // ============================================================
-// ITEM MATCHING (Phase C3) - say which job each Zoho part was used for.
+// ITEM MATCHING (Phase C3) - say which PROBLEM + SOLUTION each Zoho part was used for.
 // Choices stay on this phone until "Save all" sends them in one go.
 // ============================================================
 let imPack = null;
@@ -5398,45 +5402,50 @@ const imOpen = {};
 function imDraftKey() { return "im_draft_" + (currentUser || ""); }
 function imDraft() { try { return JSON.parse(localStorage.getItem(imDraftKey()) || "{}"); } catch (e) { return {}; } }
 function imSaveDraft(d) { try { localStorage.setItem(imDraftKey(), JSON.stringify(d)); } catch (e) {} }
-function imStatic() { try { return JSON.parse(localStorage.getItem("im_static") || "{}"); } catch (e) { return {}; } }
+function imStatic() { try { return JSON.parse(localStorage.getItem("im_static2") || "{}"); } catch (e) { return {}; } }
+let imSolIdx = null;
+function imSol(id) {
+  if (!imSolIdx) { imSolIdx = {}; (imStatic().allSols || []).forEach(s => { imSolIdx[s.sol] = s; }); }
+  return imSolIdx[id];
+}
 
 async function openItemMatching(force) {
   const al = document.getElementById("alert-im");
-  const c = pcacheLoad("im_pack_" + currentUser);
+  const c = pcacheLoad("im_pack2_" + currentUser);
   if (c && c.v && !imPack) { imPack = c.v; renderItemMatching(); }
   else if (!imPack) document.getElementById("im-body").innerHTML = '<div class="notif-empty">Loading parts from Zoho...</div>';
-  const st = imStatic();
   try {
-    const data = await callApi("getMatchPack", { force: !!force, knownJobsVersion: st.jobsVersion || "", knownPointsVersion: st.pointsVersion || "" });
+    const data = await callApi("getMatchPack", { force: !!force, knownSolsVersion: imStatic().solsVersion || "" });
     if (!data.success) { showAlert(al, "error", data.error || "Could not load."); return; }
     imKeepStatic(data);
-    imPack = data; pcacheSave("im_pack_" + currentUser, data); hideAlert(al); renderItemMatching();
+    imPack = data; pcacheSave("im_pack2_" + currentUser, data); hideAlert(al); renderItemMatching();
   } catch (e) { if (!imPack) showAlert(al, "error", "No connection."); else showAlert(al, "info", "Offline - showing the last list. Your choices are kept on this phone."); }
 }
 
 function imKeepStatic(data) {
-  const st = imStatic();
-  if (data.allJobs) { st.allJobs = data.allJobs; st.jobsVersion = data.jobsVersion; }
-  if (data.points) { st.points = data.points; st.pointsVersion = data.pointsVersion; }
-  try { localStorage.setItem("im_static", JSON.stringify(st)); } catch (e) {}
+  if (!data.allSols) return;
+  try { localStorage.setItem("im_static2", JSON.stringify({ allSols: data.allSols, solsVersion: data.solsVersion })); } catch (e) {}
+  imSolIdx = null;
 }
 
+function imSolText(id) {
+  const s = imSol(id);
+  return s ? s.problem + " → " + s.job : id;
+}
 function imChoiceText(ch) {
   if (!ch) return "";
-  if (ch.type === "Job") return ch.job;
-  if (ch.type === "Extra work") return "Extra: " + ch.problem + (ch.job ? " → " + ch.job : "");
+  if (ch.type === "Job") return imSolText(ch.solutionId);
   if (ch.type === "Not for this machine") return "Not this machine: " + ch.note;
   return ch.type;
 }
 
 function renderItemMatching() {
-  const p = imPack, d = imDraft(), st = imStatic();
+  const p = imPack, d = imDraft();
   const nChosen = Object.keys(d).length;
   let h = '<div class="est-totals"><div><span>Waiting</span><b>' + p.pending + '</b></div><div><span>Late (before today)</span><b class="' + (p.overdue ? 'wb-cant' : '') + '">' + p.overdue + '</b></div></div>' +
     '<div class="wb-muted">Match yesterday\'s parts before ' + escHtml(p.deadline) + '. Matched today: ' + p.matchedToday + '</div>';
   if (!p.canMatch) h += '<div class="wb-warn">You can see the list, but only the Workshop Manager / Mech Incharge can match.</div>';
   if (!p.machines.length) h += '<div class="notif-empty">✅ All parts are matched.</div>';
-  const allJobs = st.allJobs || [];
   p.machines.forEach(m => {
     const done = m.lines.filter(l => d[l.id]).length;
     const amt = m.lines.reduce((a, l) => a + l.amt, 0);
@@ -5450,15 +5459,8 @@ function renderItemMatching() {
         const ch = d[l.id];
         h += '<div class="im-line ' + (ch ? 'chosen' : (l.date < p.today ? 'late' : '')) + '"><div><b>' + escHtml(l.item) + '</b></div><div class="wb-muted">' + l.qty + ' × · ' + rs(l.amt) + ' · ' + escHtml(l.order) + ' · ' + escHtml(l.date) + '</div>';
         if (p.canMatch) {
-          const cur = ch ? (ch.type === "Job" ? "J:" + ch.job : "T:" + ch.type) : "";
-          let o = '<option value="">' + (l.suggest ? 'Choose… (suggested: ' + escHtml(l.suggest) + ')' : 'Choose the job…') + '</option>';
-          if (l.suggest) o += '<optgroup label="Suggested (used before)"><option value="J:' + escHtml(l.suggest) + '">⭐ ' + escHtml(l.suggest) + '</option></optgroup>';
-          if (m.jobs.length) o += '<optgroup label="This machine\'s jobs">' + m.jobs.map(j => '<option value="J:' + escHtml(j.job) + '">' + escHtml(j.job) + (j.problem ? ' (' + escHtml(j.problem) + ')' : '') + '</option>').join("") + '</optgroup>';
-          o += '<optgroup label="Other"><option value="T:Extra work">➕ Extra work - problem not in inspection…</option><option value="T:Not for this machine">↪ Not for this machine…</option><option value="T:Returned to store">↩ Returned to store</option></optgroup>';
-          o += '<optgroup label="All jobs (A-Z)">' + allJobs.map(j => '<option value="J:' + escHtml(j.job) + '">' + escHtml(j.job) + '</option>').join("") + '</optgroup>';
-          h += '<select data-line="' + l.id + '" data-mn="' + escHtml(m.machineNumber) + '" onchange="imPick(this)">' + o + '</select>';
-          if (cur) setTimeout(() => { const s = document.querySelector('select[data-line="' + l.id + '"]'); if (s) { s.value = cur; } }, 0);
-          if (ch) h += '<div class="im-ok">✔ ' + escHtml(imChoiceText(ch)) + ' <a href="#" onclick="imClear(\'' + l.id + '\');return false">undo</a></div>';
+          if (ch) h += '<div class="im-pick done" onclick="imPickSheet(\'' + l.id + '\')">✔ ' + escHtml(imChoiceText(ch)) + '<span class="wb-muted"> · change</span></div>';
+          else h += '<div class="im-pick" onclick="imPickSheet(\'' + l.id + '\')">' + (l.suggest ? '⭐ Suggested: ' + escHtml(imSolText(l.suggest)) + '<span class="wb-muted"> · tap to choose</span>' : 'Choose problem → solution…') + '</div>';
         }
         h += '</div>';
       });
@@ -5477,57 +5479,81 @@ function imFind(lineId) {
   for (const m of imPack.machines) for (const l of m.lines) if (l.id === lineId) return { m: m, l: l };
   return null;
 }
+function imNewCid() { return "im-" + Date.now().toString(36) + Math.random().toString(36).slice(2, 7); }
 function imSet(lineId, ch) {
   const f = imFind(lineId); const d = imDraft();
   ch.suggested = f && f.l.suggest ? f.l.suggest : "";
-  ch.clientId = (d[lineId] && d[lineId].clientId) || ("im-" + Date.now().toString(36) + Math.random().toString(36).slice(2, 7));
+  ch.clientId = (d[lineId] && d[lineId].clientId) || imNewCid();
   d[lineId] = ch; imSaveDraft(d); renderItemMatching();
 }
-function imClear(lineId) { const d = imDraft(); delete d[lineId]; imSaveDraft(d); renderItemMatching(); }
-function imPick(sel) {
-  const v = sel.value, lineId = sel.dataset.line;
-  if (!v) return imClear(lineId);
-  if (v.startsWith("J:")) return imSet(lineId, { type: "Job", job: v.slice(2) });
-  const t = v.slice(2);
-  if (t === "Returned to store") return imSet(lineId, { type: t });
-  if (t === "Not for this machine") {
-    const n = prompt("Which machine was this part really for? (machine number or note)");
-    if (!n || n.trim().length < 3) { renderItemMatching(); return; }
-    return imSet(lineId, { type: t, note: n.trim() });
-  }
-  imExtraSheet(lineId);
-}
+function imClear(lineId) { const d = imDraft(); delete d[lineId]; imSaveDraft(d); wbCloseSheet(); renderItemMatching(); }
 function imUseSuggestions(mn) {
   const m = imPack.machines.find(x => x.machineNumber === mn); const d = imDraft();
-  m.lines.forEach(l => { if (l.suggest && !d[l.id]) d[l.id] = { type: "Job", job: l.suggest, suggested: l.suggest, clientId: "im-" + Date.now().toString(36) + Math.random().toString(36).slice(2, 7) }; });
+  m.lines.forEach(l => { if (l.suggest && !d[l.id]) d[l.id] = { type: "Job", solutionId: l.suggest, suggested: l.suggest, clientId: imNewCid() }; });
   imSaveDraft(d); renderItemMatching();
 }
 
-// Extra work: pick the problem (check point) that was found later
-function imExtraSheet(lineId) {
+// ---------- the picker: search box + list that shrinks as you type ----------
+function imPickSheet(lineId) {
   const f = imFind(lineId);
   wbSheetCtx = { im: lineId };
-  document.getElementById("wb-sheet-body").innerHTML = '<h3>Extra work</h3><div class="wb-muted">' + escHtml(f.l.item) + ' · ' + escHtml(f.m.machineNumber) +
-    '</div><p class="wb-muted">Which problem was found later? It will be added to the inspection as "Found later".</p>' +
-    '<input id="im-q" placeholder="Search problem, e.g. hub, seal, paint" oninput="imExtraList()" autocomplete="off"><div id="im-pts" style="margin-top:8px"></div>' +
-    '<button class="btn btn-outline" onclick="wbCloseSheet();renderItemMatching()">Cancel</button>';
+  const ch = imDraft()[lineId];
+  document.getElementById("wb-sheet-body").innerHTML = '<h3>' + escHtml(f.l.item) + '</h3><div class="wb-muted">' + f.l.qty + ' × · ' + rs(f.l.amt) + ' · machine ' + escHtml(f.m.machineNumber) + '</div>' +
+    '<input id="im-q" class="im-q" placeholder="Search problem or solution, e.g. hub play, seal, paint" oninput="imPickList()" autocomplete="off">' +
+    '<div id="im-opts"></div>' +
+    '<div class="wb-section">Other</div>' +
+    '<div class="im-opt" onclick="imPickOther(\'Not for this machine\')">↪ Not for this machine…</div>' +
+    '<div class="im-opt" onclick="imPickOther(\'Returned to store\')">↩ Returned to store</div>' +
+    (ch ? '<div class="im-opt" onclick="imClear(\'' + lineId + '\')">✖ Clear my choice</div>' : '') +
+    '<button class="btn btn-outline" onclick="wbCloseSheet()">Cancel</button>';
   document.getElementById("wb-sheet").classList.add("show");
-  imExtraList();
-  setTimeout(() => { const q = document.getElementById("im-q"); if (q) q.focus(); }, 50);
+  imPickList();
 }
-function imExtraList() {
-  const q = (document.getElementById("im-q").value || "").toLowerCase().split(/\s+/).filter(String);
-  const pts = (imStatic().points || []).filter(p => q.every(w => (p.problem + " " + p.section).toLowerCase().includes(w))).slice(0, 40);
-  document.getElementById("im-pts").innerHTML = pts.map(p => '<div class="insp-pt" onclick="imExtraPick(\'' + p.id + '\')"><b>' + escHtml(p.problem) + '</b> <span class="wb-muted">' + escHtml(p.section) + '</span></div>').join("") ||
-    '<div class="wb-muted">No problem found. Try another word.</div>';
+
+function imOptHtml(s, tag) {
+  if (!s) return "";
+  return '<div class="im-opt" onclick="imPickSol(\'' + s.sol + '\')"><b>' + escHtml(s.problem) + '</b>' + (tag ? ' <span class="im-tag">' + escHtml(tag) + '</span>' : '') +
+    '<div class="wb-muted">→ ' + escHtml(s.job) + ' · ' + escHtml(s.level) + (s.section ? ' · ' + escHtml(s.section) : '') + '</div></div>';
 }
-function imExtraPick(issueId) {
-  const p = (imStatic().points || []).find(x => x.id === issueId);
+
+function imPickList() {
+  const lineId = wbSheetCtx && wbSheetCtx.im; if (!lineId) return;
+  const f = imFind(lineId);
+  const words = (document.getElementById("im-q").value || "").toLowerCase().split(/\s+/).filter(String);
+  const hit = s => s && words.every(w => (s.problem + " " + s.job + " " + s.section + " " + s.level).toLowerCase().includes(w));
+  let h = "";
+  const shown = {};
+  const sug = imSol(f.l.suggest);
+  if (sug && hit(sug)) { h += '<div class="wb-section">Suggested (same part used before)</div>' + imOptHtml(sug, "⭐"); shown[sug.sol] = true; }
+  const mine = f.m.sols.map(x => Object.assign({ from: x.from }, imSol(x.sol))).filter(s => s.sol && !shown[s.sol] && hit(s));
+  if (mine.length) {
+    h += '<div class="wb-section">This machine\'s problems</div>' + mine.map(s => { shown[s.sol] = true; return imOptHtml(s, s.from === "Other way to fix" ? "" : s.from); }).join("");
+  }
+  if (words.length) {
+    const all = (imStatic().allSols || []).filter(s => !shown[s.sol] && hit(s));
+    h += '<div class="wb-section">All problems in the Master (' + all.length + ')</div>' + (all.length ? all.slice(0, 40).map(s => imOptHtml(s, "")).join("") +
+      (all.length > 40 ? '<div class="wb-muted">Type more words to see fewer…</div>' : '') : '<div class="wb-muted">Nothing found. Try another word.</div>');
+  } else if (!mine.length) {
+    h += '<div class="wb-muted" style="margin:8px 0">This machine has no inspection problems yet. Type to search all problems.</div>';
+  } else {
+    h += '<div class="wb-muted" style="margin:8px 0">Not in the list? Type to search all problems. A problem not in the inspection is added as "Found later".</div>';
+  }
+  document.getElementById("im-opts").innerHTML = h;
+}
+
+function imPickSol(solId) {
+  const lineId = wbSheetCtx && wbSheetCtx.im; wbCloseSheet();
+  if (lineId) imSet(lineId, { type: "Job", solutionId: solId });
+}
+function imPickOther(t) {
   const lineId = wbSheetCtx && wbSheetCtx.im;
-  wbCloseSheet();
-  if (!p || !lineId) return;
-  const sol = (imStatic().allJobs || []).find(j => j.sol === p.sol);
-  imSet(lineId, { type: "Extra work", issueId: p.id, problem: p.problem, job: sol ? sol.job : "" });
+  if (!lineId) return;
+  if (t === "Not for this machine") {
+    const n = prompt("Which machine was this part really for? (machine number or note)");
+    if (!n || n.trim().length < 3) return;
+    wbCloseSheet(); return imSet(lineId, { type: t, note: n.trim() });
+  }
+  wbCloseSheet(); imSet(lineId, { type: t });
 }
 
 async function imSaveAll() {
@@ -5537,17 +5563,16 @@ async function imSaveAll() {
   const al = document.getElementById("alert-im");
   showBusyOverlay();
   try {
-    const st = imStatic();
-    const data = await callApi("syncMatches", { matches: list, knownJobsVersion: st.jobsVersion || "", knownPointsVersion: st.pointsVersion || "" });
+    const data = await callApi("syncMatches", { matches: list, knownSolsVersion: imStatic().solsVersion || "" });
     if (!data.success) { showAlert(al, "error", data.error || "Could not save."); return; }
     const byCid = {};
     (data.results || []).forEach(r => { byCid[r.clientId] = r; });
-    const errs = [];
-    Object.keys(d).forEach(id => { const r = byCid[d[id].clientId]; if (r && r.ok) delete d[id]; else if (r && r.error) errs.push(r.error); });
+    const errs = []; let extra = 0;
+    Object.keys(d).forEach(id => { const r = byCid[d[id].clientId]; if (r && r.ok) { if (r.type === "Extra work") extra++; delete d[id]; } else if (r && r.error) errs.push(r.error); });
     imSaveDraft(d);
     imKeepStatic(data);
-    imPack = data; pcacheSave("im_pack_" + currentUser, data); renderItemMatching();
-    if (errs.length) showAlert(al, "error", errs.join("\n")); else { hideAlert(al); showToast("Saved " + list.length + " part(s)."); }
+    imPack = data; pcacheSave("im_pack2_" + currentUser, data); renderItemMatching();
+    if (errs.length) showAlert(al, "error", errs.join("\n")); else { hideAlert(al); showToast("Saved " + list.length + " part(s)." + (extra ? " " + extra + " added to the inspection as found later." : "")); }
     loadNotifications(true);
   } catch (e) { showAlert(al, "error", "No connection - your choices are kept on this phone. Try Save all again later."); }
   finally { hideBusyOverlay(); }
