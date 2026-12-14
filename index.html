@@ -231,6 +231,13 @@
   .insp-pt { border-bottom: 1px solid var(--border); padding: 10px 0; }
   .insp-pt .wb-check span { line-height: 1.3; }
   .sr-card { padding: 12px; margin-bottom: 10px; }
+  .lrn-tabs { display:flex; gap: 6px; margin: 10px 0; }
+  .lrn-tabs button { flex:1; padding: 8px; border-radius: 10px; border:1px solid var(--border); background: transparent; color: var(--text, #fff); font-size: 13px; }
+  .lrn-tabs button.on { background: var(--accent, #f5c518); color: #000; font-weight: 600; }
+  .lrn-p { display:block; font-size: 13px; padding: 3px 0; }
+  .lrn-p input[type=checkbox] { width:auto; margin: 0 4px 0 0; }
+  .lrn-q { width: 58px !important; display:inline-block; padding: 2px 4px !important; margin: 0 !important; font-size: 13px; }
+  .lrn-real { color: var(--accent, #f5c518); }
   .sr-card input, .sr-card select { margin: 2px 0 6px; }
   .sr-l { font-size: 11px; color: var(--muted); display:block; margin-top: 4px; }
   .sr-row { display:flex; gap: 8px; }
@@ -737,6 +744,16 @@
     <div id="sr-body"></div>
   </div>
 
+  <!-- SCREEN: MASTER LEARNING (Admin) -->
+  <div class="screen" id="screen-lrn">
+    <div class="topbar" style="margin-right:48px">
+      <button class="btn-outline" onclick="goHome()">&larr; Back</button>
+      <span class="page-title" style="flex:1">Master Learning</span>
+    </div>
+    <div class="alert" id="alert-lrn" style="white-space:pre-line"></div>
+    <div id="lrn-body"></div>
+  </div>
+
   <!-- SCREEN: SALES BOARD -->
   <div class="screen" id="screen-sboard">
     <div class="topbar" style="margin-right:48px">
@@ -940,7 +957,8 @@ const MODULE_META = {
   "Inspection": { icon: "&#128269;", desc: "Inspect every check group, with photos" },
   "Estimates": { icon: "&#129534;", desc: "Approve the refurb estimate from the inspection" },
   "Item Matching": { icon: "&#128279;", desc: "Match each Zoho part to the problem and solution it was used for" },
-  "Solution Review": { icon: "&#9989;", desc: "Admin: check new solutions and save them to the Master" }
+  "Solution Review": { icon: "&#9989;", desc: "Admin: check new solutions and save them to the Master" },
+  "Master Learning": { icon: "&#128202;", desc: "Admin: Master changes suggested from real parts and hours" }
 };
 
 // ============================================================
@@ -1123,6 +1141,7 @@ const SCREEN_REFRESH_FUNCTIONS = {
   "screen-est-list": () => openEstimateList(),
   "screen-im": () => openItemMatching(true),
   "screen-sr": () => openSolutionReview(),
+  "screen-lrn": () => openLearning(false),
   "screen-est": () => openEstimate(estMachine),
   "screen-insp": () => openInspection(inspMachine)
 };
@@ -1521,6 +1540,10 @@ async function openModule(mod) {
     wbSwitchView("bays");
     showScreen("screen-wboard");
     await openWorkshopBoard(false);
+  } else if (mod === "Master Learning") {
+    hideAlert(document.getElementById("alert-lrn"));
+    showScreen("screen-lrn");
+    await openLearning(false);
   } else if (mod === "Solution Review") {
     hideAlert(document.getElementById("alert-sr"));
     showScreen("screen-sr");
@@ -5735,6 +5758,90 @@ async function srResolve(id, action) {
     showToast(action === "add" ? "Added to the Master as " + data.saved.solutionId : "Saved.");
     loadNotifications(true);
   } catch (e) { showAlert(document.getElementById("alert-sr"), "error", "No connection."); }
+  finally { hideBusyOverlay(); }
+}
+
+
+// ============================================================
+// MASTER LEARNING (Admin) - Master changes suggested from real data
+// ============================================================
+let lrnPack = null;
+async function openLearning(rebuild) {
+  const al = document.getElementById("alert-lrn");
+  if (!lrnPack || rebuild) document.getElementById("lrn-body").innerHTML = '<div class="notif-empty">' + (rebuild ? 'Rebuilding from real data... (up to a minute)' : 'Loading...') + '</div>';
+  try {
+    const data = await callApi("getLearning", { rebuild: !!rebuild });
+    if (!data.success) { showAlert(al, "error", data.error || "Could not load."); return; }
+    lrnPack = data; hideAlert(al); renderLearning();
+  } catch (e) { showAlert(al, "error", "No connection."); }
+}
+
+function renderLearning() {
+  const p = lrnPack;
+  let h = '<div class="wb-muted">Built ' + (p.lastBuilt ? new Date(p.lastBuilt).toLocaleString("en-IN") : 'never') + ' · needs ' + p.minCases + ' machines of real data. Rebuilds every Monday 07:00.</div>';
+  if (p.canDecide) h += '<button class="btn btn-outline wb-small" onclick="openLearning(true)">Rebuild now</button>';
+  h += '<div class="lrn-tabs"><button class="' + (lrnTab === "s" ? "on" : "") + '" onclick="lrnTab=\'s\';renderLearning()">Suggestions (' + p.waiting.length + ')</button>' +
+    '<button class="' + (lrnTab === "r" ? "on" : "") + '" onclick="lrnTab=\'r\';renderLearning()">Estimate vs real (' + p.report.length + ')</button></div>';
+  if (lrnTab === "r") { h += lrnReportHtml(p.report); document.getElementById("lrn-body").innerHTML = h; return; }
+  if (!p.waiting.length) h += '<div class="notif-empty">No suggestions now. They appear when ' + p.minCases + '+ machines show the Master is off.</div>';
+  p.waiting.forEach(s => {
+    const d = s.detail || {};
+    h += '<div class="card sr-card"><div class="wb-muted">' + escHtml(s.id) + ' · ' + (s.kind === "Parts" ? "Parts list" : "Work hours") + ' · ' + s.cases + ' machines · ' + escHtml(s.sol) + '</div>' +
+      '<div style="margin:4px 0"><b>' + escHtml(s.problem) + '</b></div><div>→ ' + escHtml(s.job) + '</div>' +
+      '<div class="est-totals"><div><span>Master</span><b>' + escHtml(s.master) + '</b></div><div><span>Real (average)</span><b class="lrn-real">' + escHtml(s.real) + '</b></div></div>';
+    if (s.kind === "Parts") {
+      h += '<div class="sr-row"><div><div class="sr-l">In the Master now</div>' + ((d.masterParts || []).map(x => '<div class="lrn-p">' + escHtml(x.cn) + ' × ' + x.qty + '</div>').join("") || '<div class="wb-muted">none</div>') + '</div>' +
+        '<div><div class="sr-l">Really used (tick to keep)</div>' + (d.realParts || []).map(x => '<label class="lrn-p"><input type="checkbox" data-lrn="' + s.id + '" value="' + escHtml(x.cn) + '" checked> ' + escHtml(x.cn) +
+        ' × <input class="lrn-q" data-lrnq="' + s.id + '" data-cn="' + escHtml(x.cn) + '" type="number" step="0.5" min="0" value="' + x.qty + '"><span class="wb-muted"> ' + x.used + '/' + x.of + ' machines · ~' + rs(x.unit) + '</span></label>').join("") + '</div></div>';
+      if ((d.rare || []).length) h += '<div class="wb-muted">Used on fewer machines (not added): ' + d.rare.map(escHtml).join(", ") + '</div>';
+      if ((d.unmapped || []).length) h += '<div class="wb-warn">No common name in Parts Master (not added): ' + d.unmapped.slice(0, 8).map(escHtml).join(", ") + '</div>';
+      h += '<div class="wb-muted">Machines: ' + (d.machines || []).map(escHtml).join(", ") + '</div>';
+    } else {
+      h += '<div class="wb-muted">' + escHtml(d.bayType || "") + ' bay. Real time is shared between all jobs of the same bay type on that machine, in proportion to Master hours.</div>' +
+        '<div class="wb-muted">' + (d.machines || []).map(x => escHtml(x.mn) + ': ' + x.h + ' h' + (x.shared > 1 ? ' (shared by ' + x.shared + ' jobs)' : '')).join(" · ") + '</div>' +
+        '<label class="sr-l">New Work Hours</label><input id="lrn-h-' + s.id + '" type="number" step="0.5" min="0" value="' + d.realHours + '">';
+    }
+    if (p.canDecide) h += '<div class="sr-row"><div><button class="btn btn-success" onclick="lrnDecide(\'' + s.id + '\',\'accept\')">Accept → Master</button></div>' +
+      '<div><button class="btn btn-outline" onclick="lrnDecide(\'' + s.id + '\',\'reject\')">Reject</button></div></div>';
+    h += '</div>';
+  });
+  if (p.done.length) h += '<div class="wb-section">Recently decided</div>' + p.done.map(s => '<div class="wb-inv"><div><b>' + escHtml(s.problem) + '</b> → ' + escHtml(s.job) +
+    '<div class="wb-muted">' + escHtml(s.kind) + ' · ' + escHtml(s.status) + ' by ' + escHtml(s.decidedBy) + '</div></div></div>').join("");
+  document.getElementById("lrn-body").innerHTML = h;
+}
+let lrnTab = "s";
+
+function lrnReportHtml(rows) {
+  if (!rows.length) return '<div class="notif-empty">No machine has been marked RFS on the Workshop Board yet.</div>';
+  return '<div class="wb-muted">Machines marked RFS on the Workshop Board. Real = Zoho refurb total (IJ Mega Park).</div>' + rows.map(r => {
+    const cls = r.gapPct == null ? "" : (r.gapPct > 15 ? "wb-cant" : (r.gapPct < -15 ? "im-ok" : ""));
+    return '<div class="card sr-card"><div><b>' + escHtml(r.mn) + '</b> <span class="wb-muted">RFS ' + new Date(r.rfsAt).toLocaleDateString("en-IN") + ' · ' + r.days + ' days in workshop</span></div>' +
+      '<div class="est-totals"><div><span>' + escHtml(r.estSource) + '</span><b>' + rs(r.estimate) + '</b></div><div><span>Real (Zoho)</span><b class="' + cls + '">' + rs(r.zoho) +
+      (r.gapPct != null ? ' (' + (r.gapPct > 0 ? '+' : '') + r.gapPct + '%)' : '') + '</b></div></div>' +
+      (r.matched ? '<div class="wb-muted">Matched in app: ' + rs(r.matched) + (r.extra ? ' · extra work ' + rs(r.extra) + ': ' + r.extraProblems.map(escHtml).join(", ") : '') + '</div>' : '') +
+      (r.hours ? '<div class="wb-muted">Working time: ' + escHtml(r.hours) + '</div>' : '') + '</div>';
+  }).join("");
+}
+
+async function lrnDecide(id, decision) {
+  const body = { id: id, decision: decision };
+  const s = lrnPack.waiting.find(x => x.id === id);
+  if (decision === "accept") {
+    if (s.kind === "Hours") body.hours = document.getElementById("lrn-h-" + id).value;
+    else {
+      body.drop = [...document.querySelectorAll('input[data-lrn="' + id + '"]')].filter(x => !x.checked).map(x => x.value);
+      body.qty = {}; document.querySelectorAll('input[data-lrnq="' + id + '"]').forEach(x => { body.qty[x.dataset.cn] = Number(x.value); });
+    }
+    if (!confirm("Write this into the Master?")) return;
+  } else {
+    const n = prompt("Why reject? (optional)"); if (n === null) return; body.note = n;
+  }
+  showBusyOverlay();
+  try {
+    const data = await callApi("decideLearning", body);
+    if (!data.success) { showAlert(document.getElementById("alert-lrn"), "error", data.error || "Could not save."); return; }
+    lrnPack = data; renderLearning(); showToast(decision === "accept" ? "Saved in the Master." : "Rejected."); loadNotifications(true);
+  } catch (e) { showAlert(document.getElementById("alert-lrn"), "error", "No connection."); }
   finally { hideBusyOverlay(); }
 }
 
