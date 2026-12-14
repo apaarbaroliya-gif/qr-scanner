@@ -183,6 +183,35 @@
   .notif-card p { margin: 0; font-size: 12px; color: var(--muted); }
   .notif-open { font-size: 11px; color: var(--accent); margin-top: 6px; }
   .notif-empty { text-align:center; color: var(--muted); padding: 30px 10px; font-size: 14px; }
+  /* ---- Workshop Board ---- */
+  .wb-tabs { display:flex; gap:8px; margin-bottom: 10px; }
+  .wb-up-pending { background: var(--warning) !important; color:#1a1a1a !important; border-color: var(--warning) !important; }
+  #alert-wboard { white-space: pre-line; }
+  .wb-section { font-size: 13px; font-weight:700; color: var(--accent); margin: 16px 0 8px; }
+  .wb-grid { display:grid; grid-template-columns: 1fr 1fr; gap: 8px; }
+  .wb-tile { background: var(--card); border:1px solid var(--border); border-left: 4px solid var(--muted); border-radius: 10px; padding: 10px; cursor:pointer; min-height: 70px; }
+  .wb-tile.green { border-left-color: var(--success); }
+  .wb-tile.red { border-left-color: var(--danger); }
+  .wb-tile.empty { opacity: .5; cursor: default; border-style: dashed; }
+  .wb-code { font-size: 12px; font-weight:700; color: var(--muted); }
+  .wb-mn { font-size: 15px; font-weight:700; margin-top: 2px; }
+  .wb-state { font-size: 12px; margin-top: 4px; }
+  .wb-muted { font-size: 12px; color: var(--muted); }
+  .wb-empty-line { font-size: 12px; color: var(--muted); padding: 4px 2px; }
+  .wb-inv { display:flex; justify-content:space-between; align-items:center; gap:10px; background: var(--card); border:1px solid var(--border); border-radius:10px; padding:10px 12px; margin-bottom:8px; }
+  .wb-small { width:auto !important; margin:0 !important; padding: 8px 12px !important; font-size: 13px !important; }
+  .wb-banner { background: rgba(210,153,34,.15); border:1px solid var(--warning); color: var(--warning); border-radius: 10px; padding: 10px 12px; font-size: 13px; font-weight:700; cursor:pointer; margin-bottom: 6px; }
+  .wb-banner.red { background: rgba(218,54,51,.15); border-color: var(--danger); color: #ff7b72; }
+  .wb-seg { display:flex; gap:8px; margin-top: 8px; }
+  .wb-seg button { flex:1; padding: 10px; border-radius: 10px; border:1px solid var(--border); background: var(--bg); color: var(--text); font-size: 14px; cursor:pointer; }
+  .wb-seg button.on { border-color: var(--accent); background: rgba(242,185,12,.15); font-weight:700; }
+  .wb-warn { font-size: 12px; color: #ff7b72; margin-top: 8px; }
+  .wb-check { display:inline; color: var(--text); margin-left: 6px; }
+  .wb-rc select, .wb-rc input { margin-top: 8px; }
+  #wb-sheet { position: fixed; inset: 0; background: rgba(0,0,0,.55); z-index: 150; display:none; align-items:flex-end; justify-content:center; }
+  #wb-sheet.show { display:flex; }
+  #wb-sheet-body { background: var(--card); border:1px solid var(--border); border-radius: 16px 16px 0 0; width:100%; max-width: 480px; max-height: 85vh; overflow-y:auto; padding: 18px; }
+  #wb-sheet-body h3 { margin: 0 0 4px; }
 </style>
 </head>
 <body>
@@ -581,6 +610,22 @@
     <div id="inventory-list"></div>
   </div>
 
+  <!-- SCREEN: WORKSHOP BOARD -->
+  <div class="screen" id="screen-wboard">
+    <div class="topbar" style="margin-right:48px">
+      <button class="btn-outline" onclick="goHome()">&larr; Back</button>
+      <span class="page-title" style="flex:1">Workshop Board</span>
+      <button class="btn-outline" id="wb-upload" onclick="wbUpload(false)">&#10004; Saved</button>
+    </div>
+    <div class="wb-tabs">
+      <button class="home-tab active" id="wb-tab-bays" onclick="wbSwitchView('bays')">&#127959; Bays</button>
+      <button class="home-tab" id="wb-tab-rollcall" onclick="wbSwitchView('rollcall')">&#128203; Roll-call</button>
+    </div>
+    <div class="alert" id="alert-wboard"></div>
+    <div id="wb-body"></div>
+  </div>
+  <div id="wb-sheet" onclick="if(event.target===this)wbCloseSheet()"><div id="wb-sheet-body"></div></div>
+
   <!-- SCREEN: UPLOAD INVOICES - bill list -->
   <div class="screen" id="screen-upload-invoices">
     <div class="topbar">
@@ -766,7 +811,8 @@ const MODULE_META = {
   "Employee Incentive": { icon: "&#128176;", desc: "Log daily half-day/full-day incentives" },
   "Upload Invoices": { icon: "&#128206;", desc: "Attach invoice PDFs to Purchase Bills" },
   "Invoice Status": { icon: "&#129534;", desc: "View bills and update their payment status" },
-  "Zoho Sync": { icon: "&#128260;", desc: "Run Zoho \u2192 Sheet syncs on demand" }
+  "Zoho Sync": { icon: "&#128260;", desc: "Run Zoho \u2192 Sheet syncs on demand" },
+  "Workshop Board": { icon: "&#127959;", desc: "Which machine is in which bay, working or stopped" }
 };
 
 // ============================================================
@@ -942,7 +988,8 @@ const SCREEN_REFRESH_FUNCTIONS = {
   "screen-machine-dashboard": () => loadUnderRefurbWidgets(true),
   "screen-upload-invoices": () => openUploadInvoices(true),
   "screen-invoice-status": () => openInvoiceStatus(true),
-  "screen-zoho-sync": () => loadZohoSyncStatus()
+  "screen-zoho-sync": () => loadZohoSyncStatus(),
+  "screen-wboard": () => openWorkshopBoard(true)
 };
 let currentScreenRefreshFn = null;
 
@@ -1334,6 +1381,11 @@ async function openModule(mod) {
     hideAlert(document.getElementById("alert-zoho-sync"));
     showScreen("screen-zoho-sync");
     await loadZohoSyncStatus();
+  } else if (mod === "Workshop Board") {
+    hideAlert(document.getElementById("alert-wboard"));
+    wbSwitchView("bays");
+    showScreen("screen-wboard");
+    await openWorkshopBoard(false);
   } else if (mod === "Employee Incentive") {
     await loadIncentiveNames();
     resetIncentiveScreen();
@@ -4023,6 +4075,364 @@ function startSessionWatcher() {
   setInterval(() => {
     if (currentUser) syncSessionWithServer();
   }, 300000); // re-check access every 5 minutes while the app is open (and when returning to Home after a minute)
+}
+
+// ============================================================
+// WORKSHOP BOARD (Phase B1) - which machine is in which bay, working or
+// stopped, and why. The board is downloaded once and kept on the phone.
+// Every tap is saved on the phone first (works without network) and the
+// saved taps are uploaded together - automatically when the board opens,
+// or with the Upload button.
+// ============================================================
+const WB_QUEUE_PREFIX = "wb_queue_";
+let wbBoard = null;          // last board from the server
+let wbView = "bays";         // "bays" | "rollcall"
+let wbUploading = false;
+let wbSheetCtx = null;       // what the open pop-up is about
+
+function wbQueueKey() { return WB_QUEUE_PREFIX + (currentUser || ""); }
+function wbQueue() { try { return JSON.parse(localStorage.getItem(wbQueueKey()) || "[]"); } catch (e) { return []; } }
+function wbSaveQueue(q) { try { localStorage.setItem(wbQueueKey(), JSON.stringify(q)); } catch (e) { showToast("Phone storage is full - upload now."); } }
+function wbNewId() { return Date.now().toString(36) + "-" + Math.random().toString(36).slice(2, 8); }
+
+async function openWorkshopBoard(force) {
+  const alertEl = document.getElementById("alert-wboard");
+  if (!wbBoard) {
+    const c = pcacheLoad("wboard_" + currentUser);
+    if (c && c.v) wbBoard = c.v;
+  }
+  if (wbBoard) renderWorkshopBoard();
+  else document.getElementById("wb-body").innerHTML = '<div class="notif-empty">Loading the board...</div>';
+  if (wbQueue().length) { await wbUpload(true); return; }
+  try {
+    const data = await callApi("getMovementBoard", { force: !!force, knownVersion: (!force && wbBoard) ? wbBoard.version : "" });
+    if (data.success && !data.notModified) { wbSetBoard(data); hideAlert(alertEl); }
+    else if (data.success) { hideAlert(alertEl); }
+    else showAlert(alertEl, "error", data.error || "Could not load the board.");
+  } catch (e) {
+    if (!wbBoard) showAlert(alertEl, "error", "No connection. Open the board again when you have network.");
+    else showAlert(alertEl, "info", "Offline - showing the last saved board. Your taps are kept on this phone.");
+  }
+}
+
+function wbSetBoard(board) {
+  wbBoard = board;
+  pcacheSave("wboard_" + currentUser, board);
+  renderWorkshopBoard();
+}
+
+async function wbUpload(quiet) {
+  const q = wbQueue();
+  if (!q.length || wbUploading) return;
+  wbUploading = true;
+  const alertEl = document.getElementById("alert-wboard");
+  if (!quiet) showBusyOverlay();
+  try {
+    const data = await callApi("syncMovement", { actions: q });
+    if (!data.success) { showAlert(alertEl, "error", data.error || "Upload failed."); wbUploading = false; if (!quiet) hideBusyOverlay(); return; }
+    const done = {};
+    const failed = [];
+    (data.results || []).forEach(r => { done[r.clientId] = true; if (!r.ok) failed.push(r); });
+    wbSaveQueue(wbQueue().filter(a => !done[a.clientId]));   // keep only taps made during the upload
+    if (failed.length) {
+      const lines = failed.map(r => {
+        const a = q.filter(x => x.clientId === r.clientId)[0] || {};
+        return "• " + wbActionLabel(a) + ": " + r.error;
+      });
+      showAlert(alertEl, "error", "Not saved (" + failed.length + "):\n" + lines.join("\n"));
+    } else {
+      hideAlert(alertEl);
+      showToast(q.length + " change(s) uploaded.");
+    }
+    if (data.board && data.board.success) wbSetBoard(data.board);
+    loadNotifications(true);
+  } catch (e) {
+    if (!quiet) showAlert(alertEl, "info", "No connection - your changes are kept on this phone. Upload again later.");
+  } finally {
+    wbUploading = false;
+    if (!quiet) hideBusyOverlay();
+    renderWorkshopBoard();
+  }
+  // taps made while this upload was running go up right after it
+  if (wbQueue().length && navigator.onLine) setTimeout(() => wbUpload(true), 1500);
+}
+
+function wbActionLabel(a) {
+  if (a.type === "ROLLCALL") return "Roll-call";
+  const names = { BRING_IN: "Bring in", MOVE: "Move", SET_STATE: a.state || "State", PDI_DONE: "PDI Done", RFS: "RFS" };
+  return (names[a.type] || a.type) + " " + (a.machine || "") + (a.toBay ? " → " + a.toBay : "");
+}
+
+// Adds a tap to the phone's queue and shows it on the board straight away.
+function wbQueueAction(a) {
+  a.clientId = wbNewId();
+  a.phoneTime = Date.now();
+  const q = wbQueue();
+  q.push(a);
+  wbSaveQueue(q);
+  renderWorkshopBoard();
+  if (navigator.onLine) wbUpload(true);
+}
+
+// The board as it will look after the taps still waiting on this phone.
+function wbLocalView() {
+  if (!wbBoard) return null;
+  const v = JSON.parse(JSON.stringify(wbBoard));
+  const pending = {};
+  const now = Date.now();
+  const find = mn => v.machines.filter(x => x.machineNumber === mn)[0];
+  wbQueue().forEach(a => {
+    if (a.type === "BRING_IN") {
+      const inv = v.inventory.filter(x => x.machineNumber === a.machine)[0] || {};
+      v.inventory = v.inventory.filter(x => x.machineNumber !== a.machine);
+      v.machines.push({ machineNumber: a.machine, rcNo: inv.rcNo || "", model: inv.model || "", stage: "Under Refurb",
+        bay: a.toBay, workState: "Working", stopReason: "", stateSince: now, workshopIn: now });
+      pending[a.machine] = true;
+    } else if (a.type === "ROLLCALL") {
+      (a.items || []).forEach(it => {
+        const x = find(it.machine); if (!x) return;
+        if (x.workState !== it.state || x.stopReason !== (it.reason || "")) x.stateSince = now;
+        x.bay = it.bay; x.workState = it.state; x.stopReason = it.state === "Stopped" ? it.reason : "";
+        pending[it.machine] = true;
+      });
+      v.rollcall.done = true; v.rollcall.overdue = false; v.rollcall.by = currentUser; v.rollcall.pending = true;
+    } else {
+      const x = find(a.machine); if (!x) return;
+      pending[a.machine] = true;
+      if (a.type === "MOVE") x.bay = a.toBay;
+      if (a.type === "SET_STATE") { x.workState = a.state; x.stopReason = a.state === "Stopped" ? a.reason : ""; x.stateSince = now; }
+      if (a.type === "PDI_DONE") x.pdiDone = now;
+      if (a.type === "RFS") v.machines = v.machines.filter(m => m.machineNumber !== a.machine);
+    }
+  });
+  v.pending = pending;
+  return v;
+}
+
+function wbSwitchView(view) {
+  wbView = view;
+  document.getElementById("wb-tab-bays").classList.toggle("active", view === "bays");
+  document.getElementById("wb-tab-rollcall").classList.toggle("active", view === "rollcall");
+  renderWorkshopBoard();
+}
+
+function wbAgo(ts) {
+  if (!ts) return "";
+  const h = (Date.now() - ts) / 3600000;
+  if (h < 1) return "just now";
+  if (h < 24) return Math.floor(h) + " h";
+  return Math.floor(h / 24) + " d";
+}
+
+function renderWorkshopBoard() {
+  const qn = wbQueue().length;
+  const up = document.getElementById("wb-upload");
+  up.textContent = qn ? "⬆ Upload " + qn : "✔ Saved";
+  up.classList.toggle("wb-up-pending", qn > 0);
+  const v = wbLocalView();
+  const body = document.getElementById("wb-body");
+  if (!v) return;
+  if (wbView === "rollcall") { renderWbRollcall(v, body); return; }
+
+  const inWs = v.machines;
+  const working = inWs.filter(x => x.workState === "Working").length;
+  const stopped = inWs.filter(x => x.workState === "Stopped").length;
+  let html = '<div class="task-count-text">' + inWs.length + ' in workshop · 🟢 ' + working + ' working · 🔴 ' + stopped + ' stopped</div>';
+  if (v.rollcall.workday && !v.rollcall.done && v.perms.rollcall) {
+    html += '<div class="wb-banner ' + (v.rollcall.overdue ? "red" : "") + '" onclick="wbSwitchView(\'rollcall\')">Morning roll-call ' +
+      (v.rollcall.overdue ? "is late" : "due by " + v.rollcall.due) + ' → tap to start</div>';
+  }
+
+  const byBay = {};
+  inWs.forEach(x => { (byBay[x.bay || ""] = byBay[x.bay || ""] || []).push(x); });
+  const noBay = byBay[""] || [];
+  if (noBay.length) {
+    html += '<div class="wb-section">⚠️ No bay set (' + noBay.length + ')</div><div class="wb-grid">' +
+      noBay.map(x => wbTile(null, x, v)).join("") + '</div>';
+  }
+
+  const types = [];
+  v.bays.forEach(b => { if (types.indexOf(b.type) === -1) types.push(b.type); });
+  types.forEach(t => {
+    const bays = v.bays.filter(b => b.type === t);
+    if (bays[0].unlimited) {
+      const ms = bays.reduce((acc, b) => acc.concat(byBay[b.code] || []), []);
+      html += '<div class="wb-section">' + escHtml(t) + ' (' + ms.length + ')</div>';
+      html += ms.length ? '<div class="wb-grid">' + ms.map(x => wbTile(x.bay, x, v)).join("") + '</div>' : '<div class="wb-empty-line">None</div>';
+    } else {
+      const used = bays.filter(b => (byBay[b.code] || []).length).length;
+      html += '<div class="wb-section">' + escHtml(t) + ' · ' + used + '/' + bays.length + ' used</div><div class="wb-grid">' +
+        bays.map(b => wbTile(b.code, (byBay[b.code] || [])[0], v)).join("") + '</div>';
+    }
+  });
+
+  html += '<div class="wb-section">Waiting to come in · Inventory (' + v.inventory.length + ')</div>';
+  html += v.inventory.length ? v.inventory.map(m =>
+    '<div class="wb-inv"><div><b>' + escHtml(m.machineNumber) + '</b> <span class="wb-muted">' + escHtml(m.model) + ' · ' + escHtml(m.rcNo) + '</span>' +
+    (m.daysWaiting != null ? '<div class="wb-muted">' + m.daysWaiting + ' days since stock-in</div>' : '') + '</div>' +
+    (v.perms.bringIn ? '<button class="btn btn-outline wb-small" onclick="wbOpenBringIn(\'' + escHtml(m.machineNumber) + '\')">Bring in</button>' : '') +
+    '</div>').join("") : '<div class="wb-empty-line">None</div>';
+  html += '<div class="task-count-text">Your role: ' + escHtml(v.role || "-") + (wbBoard.serverTime ? ' · board from ' + new Date(wbBoard.serverTime).toLocaleTimeString("en-IN", { hour: "2-digit", minute: "2-digit" }) : '') + '</div>';
+  body.innerHTML = html;
+}
+
+function wbTile(code, x, v) {
+  if (!x) return '<div class="wb-tile empty"><div class="wb-code">' + escHtml(code) + '</div><div class="wb-muted">Empty</div></div>';
+  const cls = x.workState === "Working" ? "green" : (x.workState === "Stopped" ? "red" : "");
+  return '<div class="wb-tile ' + cls + '" onclick="wbOpenMachine(\'' + escHtml(x.machineNumber) + '\')">' +
+    '<div class="wb-code">' + escHtml(code || "?") + (v.pending[x.machineNumber] ? ' <span title="not uploaded yet">⏳</span>' : '') + '</div>' +
+    '<div class="wb-mn">' + escHtml(x.machineNumber) + '</div>' +
+    '<div class="wb-muted">' + escHtml(x.model || "") + '</div>' +
+    '<div class="wb-state">' + (x.workState === "Working" ? "🟢 Working" : x.workState === "Stopped" ? "🔴 " + escHtml(x.stopReason) : "⚪ Not set") +
+    (x.stateSince ? ' · ' + wbAgo(x.stateSince) : '') + '</div>' +
+    (x.pdiDone ? '<div class="wb-muted">✔ PDI done</div>' : '') + '</div>';
+}
+
+// ---------- pop-up (bottom sheet) ----------
+function wbCloseSheet() { document.getElementById("wb-sheet").classList.remove("show"); wbSheetCtx = null; }
+
+function wbFreeBayOptions(v, exceptMachine, current) {
+  const taken = {};
+  v.machines.forEach(m => { if (m.machineNumber !== exceptMachine && m.bay) taken[m.bay] = m.machineNumber; });
+  return v.bays.filter(b => b.unlimited || !taken[b.code] || b.code === current)
+    .map(b => '<option value="' + escHtml(b.code) + '"' + (b.code === current ? " selected" : "") + '>' + escHtml(b.code) + ' – ' + escHtml(b.type) + '</option>').join("");
+}
+function wbReasonOptions(v, current) {
+  return '<option value="">Choose reason...</option>' + v.reasons.map(r =>
+    '<option value="' + escHtml(r.reason) + '"' + (r.reason === current ? " selected" : "") + '>' + escHtml(r.reason) + '</option>').join("");
+}
+
+function wbOpenMachine(mn) {
+  const v = wbLocalView();
+  const x = v.machines.filter(m => m.machineNumber === mn)[0];
+  if (!x) return;
+  const p = v.perms;
+  const reason = v.reasons.filter(r => r.reason === x.stopReason)[0];
+  const blocked = x.workState === "Stopped" && reason && reason.cantMove;
+  wbSheetCtx = { machine: mn, blocked: blocked };
+  let h = '<h3>' + escHtml(mn) + ' <span class="wb-muted">' + escHtml(x.model || "") + '</span></h3>' +
+    '<div class="wb-muted">' + escHtml(x.rcNo || "") + ' · Bay ' + escHtml(x.bay || "not set") +
+    (x.workshopIn ? ' · in workshop ' + wbAgo(x.workshopIn) : '') + '</div>';
+  if (p.move) {
+    h += '<label>Move to bay</label><select id="wb-move-bay">' + wbFreeBayOptions(v, mn, x.bay) + '</select>';
+    if (blocked) h += '<div class="wb-warn">Marked "' + escHtml(x.stopReason) + '" - it cannot be moved.' +
+      (p.override ? ' <label class="wb-check"><input type="checkbox" id="wb-override"> Override (WM)</label>' : '') + '</div>';
+    h += '<button class="btn btn-outline" onclick="wbDoMove()">Move</button>';
+  }
+  if (p.status) {
+    h += '<label>Work state</label><div class="wb-seg">' +
+      '<button class="' + (x.workState === "Working" ? "on" : "") + '" onclick="wbDoState(\'Working\')">🟢 Working</button>' +
+      '<button class="' + (x.workState === "Stopped" ? "on" : "") + '" onclick="document.getElementById(\'wb-stop-box\').style.display=\'block\'">🔴 Stopped</button></div>' +
+      '<div id="wb-stop-box" style="display:' + (x.workState === "Stopped" ? "block" : "none") + '"><select id="wb-reason">' + wbReasonOptions(v, x.stopReason) + '</select>' +
+      '<input type="text" id="wb-note" maxlength="200" placeholder="Note (needed for Other)">' +
+      '<button class="btn btn-danger" onclick="wbDoState(\'Stopped\')">Save as Stopped</button></div>';
+  }
+  if (p.pdi && !x.pdiDone) h += '<button class="btn btn-outline" onclick="wbDoSimple(\'PDI_DONE\')">✔ Mark PDI Done</button>';
+  if (p.rfs) h += x.pdiDone ? '<button class="btn btn-success" onclick="wbDoSimple(\'RFS\')">Mark RFS (leaves the workshop)</button>'
+                            : '<div class="wb-muted" style="margin-top:12px">RFS is possible after PDI Done.</div>';
+  if (!p.move && !p.status && !p.pdi && !p.rfs) h += '<div class="wb-muted" style="margin-top:12px">You can view only.</div>';
+  h += '<div class="alert" id="alert-wb-sheet"></div><button class="btn btn-outline" onclick="wbCloseSheet()">Close</button>';
+  document.getElementById("wb-sheet-body").innerHTML = h;
+  document.getElementById("wb-sheet").classList.add("show");
+}
+
+function wbDoMove() {
+  const to = document.getElementById("wb-move-bay").value;
+  const ov = document.getElementById("wb-override");
+  const a = { type: "MOVE", machine: wbSheetCtx.machine, toBay: to };
+  if (wbSheetCtx.blocked) {
+    if (!ov || !ov.checked) { showAlert(document.getElementById("alert-wb-sheet"), "error", "This machine cannot be moved (see the reason)."); return; }
+    const note = prompt("Why is it being moved?");
+    if (!note) return;
+    a.override = true; a.note = note;
+  }
+  wbQueueAction(a);
+  wbCloseSheet();
+}
+function wbDoState(state) {
+  const a = { type: "SET_STATE", machine: wbSheetCtx.machine, state: state };
+  if (state === "Stopped") {
+    a.reason = document.getElementById("wb-reason").value;
+    a.note = document.getElementById("wb-note").value.trim();
+    if (!a.reason) { showAlert(document.getElementById("alert-wb-sheet"), "error", "Choose why it stopped."); return; }
+    if (a.reason === "Other" && !a.note) { showAlert(document.getElementById("alert-wb-sheet"), "error", "Type a note for Other."); return; }
+  }
+  wbQueueAction(a);
+  wbCloseSheet();
+}
+function wbDoSimple(type) {
+  if (type === "RFS" && !confirm("Mark " + wbSheetCtx.machine + " as RFS? It will leave the workshop board.")) return;
+  wbQueueAction({ type: type, machine: wbSheetCtx.machine });
+  wbCloseSheet();
+}
+
+function wbOpenBringIn(mn) {
+  const v = wbLocalView();
+  wbSheetCtx = { machine: mn };
+  document.getElementById("wb-sheet-body").innerHTML = '<h3>Bring in ' + escHtml(mn) + '</h3>' +
+    '<div class="wb-muted">Sets today as its Workshop In date.</div>' +
+    '<label>Into bay</label><select id="wb-in-bay">' + wbFreeBayOptions(v, mn, "") + '</select>' +
+    '<button class="btn btn-primary" onclick="wbDoBringIn()">Bring in</button>' +
+    '<button class="btn btn-outline" onclick="wbCloseSheet()">Cancel</button>';
+  document.getElementById("wb-sheet").classList.add("show");
+}
+function wbDoBringIn() {
+  wbQueueAction({ type: "BRING_IN", machine: wbSheetCtx.machine, toBay: document.getElementById("wb-in-bay").value });
+  wbCloseSheet();
+}
+
+// ---------- morning roll-call ----------
+function renderWbRollcall(v, body) {
+  if (!v.perms.rollcall) { body.innerHTML = '<div class="notif-empty">Only the Workshop Manager / Mech Incharge do the roll-call.</div>'; return; }
+  if (!v.machines.length) { body.innerHTML = '<div class="notif-empty">No machines in the workshop.</div>'; return; }
+  let h = '<div class="task-count-text">' + (v.rollcall.done ? "Done today" + (v.rollcall.by ? " by " + escHtml(v.rollcall.by) : "") + (v.rollcall.pending ? " (not uploaded yet)" : "") + ". You can do it again if something changed."
+    : "Confirm where each machine is and whether work is going on. Due by " + v.rollcall.due + ".") + '</div>';
+  v.machines.slice().sort((a, b) => (a.bay || "~").localeCompare(b.bay || "~")).forEach(x => {
+    const mn = escHtml(x.machineNumber);
+    h += '<div class="card wb-rc" data-mn="' + mn + '"><div><b>' + mn + '</b> <span class="wb-muted">' + escHtml(x.model || "") + '</span></div>' +
+      '<select class="wb-rc-bay">' + '<option value="">Bay...</option>' + v.bays.map(b => '<option value="' + escHtml(b.code) + '"' + (b.code === x.bay ? " selected" : "") + '>' + escHtml(b.code) + ' – ' + escHtml(b.type) + '</option>').join("") + '</select>' +
+      '<div class="wb-seg"><button class="' + (x.workState === "Working" ? "on" : "") + '" onclick="wbRcState(this,\'Working\')">🟢 Working</button>' +
+      '<button class="' + (x.workState === "Stopped" ? "on" : "") + '" onclick="wbRcState(this,\'Stopped\')">🔴 Stopped</button></div>' +
+      '<div class="wb-rc-stop" style="display:' + (x.workState === "Stopped" ? "block" : "none") + '"><select class="wb-rc-reason">' + wbReasonOptions(v, x.stopReason) + '</select>' +
+      '<input type="text" class="wb-rc-note" maxlength="200" placeholder="Note (needed for Other)"></div></div>';
+  });
+  h += '<div class="alert" id="alert-wb-rc"></div><button class="btn btn-primary" onclick="wbSubmitRollcall()">Submit roll-call</button>';
+  body.innerHTML = h;
+}
+function wbRcState(btn, state) {
+  const card = btn.closest(".wb-rc");
+  card.querySelectorAll(".wb-seg button").forEach(b => b.classList.remove("on"));
+  btn.classList.add("on");
+  card.dataset.state = state;
+  card.querySelector(".wb-rc-stop").style.display = state === "Stopped" ? "block" : "none";
+}
+function wbSubmitRollcall() {
+  const alertEl = document.getElementById("alert-wb-rc");
+  const items = [];
+  const used = {};
+  const v = wbLocalView();
+  const bayType = {};
+  v.bays.forEach(b => bayType[b.code] = b);
+  for (const card of document.querySelectorAll(".wb-rc")) {
+    const mn = card.dataset.mn;
+    const bay = card.querySelector(".wb-rc-bay").value;
+    const onBtn = card.querySelector(".wb-seg button.on");
+    const state = card.dataset.state || (onBtn ? (onBtn.textContent.indexOf("Working") !== -1 ? "Working" : "Stopped") : "");
+    const reason = card.querySelector(".wb-rc-reason").value;
+    const note = card.querySelector(".wb-rc-note").value.trim();
+    if (!bay) { showAlert(alertEl, "error", "Choose a bay for " + mn + "."); return; }
+    if (!state) { showAlert(alertEl, "error", "Mark " + mn + " as Working or Stopped."); return; }
+    if (state === "Stopped" && !reason) { showAlert(alertEl, "error", "Choose a stop reason for " + mn + "."); return; }
+    if (state === "Stopped" && reason === "Other" && !note) { showAlert(alertEl, "error", "Type a note for " + mn + "."); return; }
+    if (bayType[bay] && !bayType[bay].unlimited) {
+      if (used[bay]) { showAlert(alertEl, "error", bay + " is given to both " + used[bay] + " and " + mn + "."); return; }
+      used[bay] = mn;
+    }
+    items.push({ machine: mn, bay: bay, state: state, reason: state === "Stopped" ? reason : "", note: note });
+  }
+  wbQueueAction({ type: "ROLLCALL", items: items });
+  wbSwitchView("bays");
+  showToast("Roll-call saved on the phone.");
 }
 
 initApp();
