@@ -230,6 +230,13 @@
   .insp-glabel { font-size: 12px; font-weight:700; white-space:nowrap; }
   .insp-pt { border-bottom: 1px solid var(--border); padding: 10px 0; }
   .insp-pt .wb-check span { line-height: 1.3; }
+  .est-totals { display:grid; grid-template-columns: 1fr 1fr; gap: 6px; margin: 10px 0 4px; }
+  .est-totals div { background: var(--card); border:1px solid var(--border); border-radius: 10px; padding: 8px 10px; display:flex; flex-direction:column; }
+  .est-totals span { font-size: 11px; color: var(--muted); }
+  .est-totals b { font-size: 16px; }
+  .est-line { padding: 10px 12px; margin-bottom: 6px; }
+  .est-line select { margin-top: 6px; font-size: 13px; }
+  .est-line.skipped { opacity: .55; }
   .wb-cant { font-size: 12px; color: #ff7b72; margin-top: 3px; font-weight:700; }
   .wb-need { font-size: 12px; color: #79c0ff; margin-top: 3px; font-weight:700; }
   .wb-rw-tag { display:inline-block; font-size: 11px; font-weight:700; color: var(--warning); margin-top: 3px; }
@@ -668,6 +675,26 @@
     <input type="file" id="insp-cam" accept="image/*" capture="environment" style="display:none" onchange="inspPhotoChosen(this)">
   </div>
 
+  <!-- SCREEN: ESTIMATES - list -->
+  <div class="screen" id="screen-est-list">
+    <div class="topbar" style="margin-right:48px">
+      <button class="btn-outline" onclick="goHome()">&larr; Back</button>
+      <span class="page-title" style="flex:1">Estimates</span>
+    </div>
+    <div class="alert" id="alert-est-list"></div>
+    <div id="est-list"></div>
+  </div>
+
+  <!-- SCREEN: ESTIMATE - one machine -->
+  <div class="screen" id="screen-est">
+    <div class="topbar" style="margin-right:48px">
+      <button class="btn-outline" onclick="showScreen('screen-est-list');openEstimateList()">&larr; Estimates</button>
+      <span class="page-title" style="flex:1">Estimate</span>
+    </div>
+    <div class="alert" id="alert-est"></div>
+    <div id="est-body"></div>
+  </div>
+
   <!-- SCREEN: SALES BOARD -->
   <div class="screen" id="screen-sboard">
     <div class="topbar" style="margin-right:48px">
@@ -868,7 +895,8 @@ const MODULE_META = {
   "Zoho Sync": { icon: "&#128260;", desc: "Run Zoho \u2192 Sheet syncs on demand" },
   "Workshop Board": { icon: "&#127959;", desc: "Which machine is in which bay, working or stopped" },
   "Sales Board": { icon: "&#128181;", desc: "RFS / Booked / Sold machines and rework requests" },
-  "Inspection": { icon: "&#128269;", desc: "Inspect every check group, with photos" }
+  "Inspection": { icon: "&#128269;", desc: "Inspect every check group, with photos" },
+  "Estimates": { icon: "&#129534;", desc: "Approve the refurb estimate from the inspection" }
 };
 
 // ============================================================
@@ -1048,6 +1076,8 @@ const SCREEN_REFRESH_FUNCTIONS = {
   "screen-wboard": () => openWorkshopBoard(true),
   "screen-sboard": () => openSalesBoard(true),
   "screen-insp-list": () => openInspectionList(true),
+  "screen-est-list": () => openEstimateList(),
+  "screen-est": () => openEstimate(estMachine),
   "screen-insp": () => openInspection(inspMachine)
 };
 let currentScreenRefreshFn = null;
@@ -1445,6 +1475,10 @@ async function openModule(mod) {
     wbSwitchView("bays");
     showScreen("screen-wboard");
     await openWorkshopBoard(false);
+  } else if (mod === "Estimates") {
+    hideAlert(document.getElementById("alert-est-list"));
+    showScreen("screen-est-list");
+    await openEstimateList();
   } else if (mod === "Inspection") {
     hideAlert(document.getElementById("alert-insp-list"));
     showScreen("screen-insp-list");
@@ -5170,6 +5204,163 @@ async function inspSubmit() {
   } catch (e) {
     showAlert(al, "error", "No connection. Try again when you have network.");
   } finally { hideBusyOverlay(); }
+}
+
+
+// ============================================================
+// ESTIMATES (Phase C2) - approve the refurb estimate built from the inspection.
+// Changes (another solution, skip a line) are kept on the phone until
+// "Save" or "Approve" sends them in one go.
+// ============================================================
+let estList = null, estCur = null, estMachine = null;
+function estDraftKey() { return "est_draft_" + (currentUser || "") + "_" + estMachine; }
+function estDraft() { try { return JSON.parse(localStorage.getItem(estDraftKey()) || "{}"); } catch (e) { return {}; } }
+function estSaveDraft(d) { try { localStorage.setItem(estDraftKey(), JSON.stringify(d)); } catch (e) {} }
+function rs(n) { return "Rs " + Math.round(Number(n) || 0).toLocaleString("en-IN"); }
+
+async function openEstimateList() {
+  const al = document.getElementById("alert-est-list");
+  const c = pcacheLoad("est_list_" + currentUser);
+  if (c && c.v) { estList = c.v; renderEstimateList(); }
+  else document.getElementById("est-list").innerHTML = '<div class="notif-empty">Loading...</div>';
+  try {
+    const data = await callApi("getEstimateList", {});
+    if (!data.success) { showAlert(al, "error", data.error || "Could not load."); return; }
+    estList = data; pcacheSave("est_list_" + currentUser, data); hideAlert(al); renderEstimateList();
+  } catch (e) { if (!estList) showAlert(al, "error", "No connection."); }
+}
+
+function renderEstimateList() {
+  const list = estList.estimates || [];
+  const groups = [["Waiting approval", "Waiting for approval"], ["Sent back", "Sent back to inspection"], ["Approved", "Approved"]];
+  let h = "";
+  groups.forEach(g => {
+    const items = list.filter(e => e.status === g[0]);
+    if (!items.length) return;
+    h += '<div class="wb-section">' + g[1] + ' (' + items.length + ')</div>';
+    items.forEach(e => {
+      const late = e.status === "Waiting approval" && e.waitingDays >= (estList.targetDays || 2);
+      h += '<div class="wb-inv" style="cursor:pointer" onclick="openEstimate(\'' + escHtml(e.machineNumber) + '\')"><div><b>' + escHtml(e.machineNumber) + '</b> <span class="wb-muted">' +
+        escHtml(e.model) + '</span><div>' + rs(e.total) + ' <span class="wb-muted">of budget ' + (e.budget ? rs(e.budget) : 'not set') + '</span>' +
+        (e.overBudget === "Yes" ? ' <span class="wb-prio over">over budget</span>' : '') + '</div>' +
+        (e.status === "Waiting approval" ? '<div class="' + (late ? 'wb-cant' : 'wb-muted') + '">waiting ' + e.waitingDays + ' working day(s)</div>' : '') +
+        (e.status === "Approved" ? '<div class="wb-muted">✔ ' + escHtml(e.approvedBy) + ' · ' + new Date(e.approvedAt).toLocaleDateString("en-IN") + '</div>' : '') +
+        '</div><div class="wb-muted">&rsaquo;</div></div>';
+    });
+  });
+  document.getElementById("est-list").innerHTML = h || '<div class="notif-empty">No estimates yet. They appear when an inspection is submitted.</div>';
+}
+
+async function openEstimate(mn) {
+  estMachine = mn;
+  showScreen("screen-est");
+  hideAlert(document.getElementById("alert-est"));
+  const c = pcacheLoad("est_" + mn);
+  if (c && c.v) { estCur = c.v; renderEstimate(); }
+  else document.getElementById("est-body").innerHTML = '<div class="notif-empty">Loading...</div>';
+  try {
+    const data = await callApi("getEstimate", { machine: mn });
+    if (!data.success) { showAlert(document.getElementById("alert-est"), "error", data.error); return; }
+    estCur = data; pcacheSave("est_" + mn, data); renderEstimate();
+  } catch (e) { if (!estCur) showAlert(document.getElementById("alert-est"), "error", "No connection."); }
+}
+
+// Lines with the phone's unsaved changes applied, and live totals (same job counted once).
+function estLocal() {
+  const d = estDraft();
+  const lines = estCur.lines.map(l => {
+    const ch = d[l.lineId] || {};
+    const out = Object.assign({}, l);
+    if (ch.solutionId && ch.solutionId !== l.solutionId) {
+      const o = l.options.filter(x => x.id === ch.solutionId)[0];
+      if (o) Object.assign(out, { solutionId: o.id, job: o.label.replace(/^L\w+ · /, ""), hours: o.hours, parts: o.parts, outside: o.outside, level: o.label.split(" ")[0].slice(1) });
+    }
+    if (typeof ch.include === "boolean") { out.include = ch.include; out.skipReason = ch.skipReason || ""; }
+    out.changed = !!d[l.lineId];
+    return out;
+  });
+  const seen = {};
+  let parts = 0, outside = 0, hours = 0;
+  lines.forEach(l => {
+    l.countedIn = "";
+    if (!l.include) return;
+    const k = String(l.job).toLowerCase();
+    if (seen[k]) { l.countedIn = seen[k]; return; }
+    seen[k] = l.lineId; parts += l.parts; outside += l.outside; hours += l.hours;
+  });
+  const e = estCur.estimate;
+  const total = parts + outside;
+  return { lines, parts, outside, hours, total, over: e.budget > 0 && total > e.budget, changes: Object.keys(d).length };
+}
+
+function renderEstimate() {
+  const e = estCur.estimate, L = estLocal();
+  const editable = e.status === "Waiting approval" && (estCur.canApprove || estCur.canApproveOverBudget);
+  const days = e.stockIn ? Math.floor((Date.now() - e.stockIn) / 86400000) : null;
+  let h = '<h3 style="margin:0">' + escHtml(e.machineNumber) + ' <span class="wb-muted">' + escHtml(e.model) + ' · ' + escHtml(e.rcNo) + '</span></h3>' +
+    '<div class="wb-muted">Status: <b>' + escHtml(e.status) + '</b>' + (e.approvedBy ? ' by ' + escHtml(e.approvedBy) : '') +
+    (days != null ? ' · Clock 1: ' + days + ' d since stock-in' : '') + '</div>';
+  if (e.sentBackNote && e.status !== "Approved") h += '<div class="wb-warn">Sent back: ' + escHtml(e.sentBackNote) + '</div>';
+  h += '<div class="est-totals"><div><span>Parts</span><b>' + rs(L.parts) + '</b></div><div><span>Outside work</span><b>' + rs(L.outside) + '</b></div>' +
+    '<div><span>Total</span><b class="' + (L.over ? 'wb-cant' : '') + '">' + rs(L.total) + '</b></div><div><span>Budget</span><b>' + (e.budget ? rs(e.budget) : 'not set') + '</b></div></div>' +
+    '<div class="wb-muted">' + L.hours.toFixed(1) + ' work hours (labour not counted in the total)' + (L.over ? ' · <span class="wb-cant">over budget - Admin approves</span>' : '') + '</div>';
+  if (e.skippedPaperLines && e.skippedPaperLines.length) h += '<div class="wb-muted" style="margin-top:6px">Left out (paper lines not matched): ' + e.skippedPaperLines.map(escHtml).join(", ") + '</div>';
+  let sec = "";
+  L.lines.forEach(l => {
+    if (l.section !== sec) { h += '<div class="wb-section">' + escHtml(l.section) + '</div>'; sec = l.section; }
+    h += '<div class="card est-line ' + (l.include ? "" : "skipped") + '"><div><b>' + escHtml(l.problem) + '</b> <span class="wb-muted">' + escHtml(l.prio) + (l.changed ? ' · ✎ changed' : '') + '</span></div>';
+    if (editable && l.options.length > 1) {
+      h += '<select onchange="estSetSol(\'' + l.lineId + '\', this.value)">' + l.options.map(o => '<option value="' + o.id + '"' + (o.id === l.solutionId ? " selected" : "") + '>' +
+        escHtml(o.label) + ' · ' + rs(o.parts + o.outside) + ' · ' + o.hours + ' h</option>').join("") + '</select>';
+    } else h += '<div class="wb-muted">' + escHtml(l.job) + '</div>';
+    h += '<div class="wb-muted">' + (l.countedIn ? 'same job already counted' : rs(l.parts + l.outside) + (l.outside ? ' (outside ' + rs(l.outside) + ')' : '')) + ' · ' + l.hours + ' h' +
+      (!l.include ? ' · <span class="wb-cant">skipped: ' + escHtml(l.skipReason) + '</span>' : '') + '</div>';
+    if (editable) h += '<button class="btn btn-outline wb-small" style="margin-top:6px !important" onclick="estToggle(\'' + l.lineId + '\',' + (l.include ? 'false' : 'true') + ')">' + (l.include ? 'Skip this' : 'Include again') + '</button>';
+    h += '</div>';
+  });
+  if (editable) {
+    h += '<div class="alert" id="alert-est-act" style="white-space:pre-line"></div>' +
+      (L.changes ? '<button class="btn btn-outline" onclick="estSend(false)">Save ' + L.changes + ' change(s)</button>' : '') +
+      '<button class="btn btn-success" onclick="estSend(true)">Approve estimate</button>' +
+      '<button class="btn btn-outline" onclick="estSendBack()">Send back to inspection…</button>';
+  } else if (e.status === "Waiting approval") h += '<div class="wb-muted" style="margin-top:12px">Only the Workshop Manager / Admin can approve.</div>';
+  document.getElementById("est-body").innerHTML = h;
+}
+
+function estSetSol(lineId, solId) { const d = estDraft(); d[lineId] = Object.assign(d[lineId] || {}, { lineId: lineId, solutionId: solId }); estSaveDraft(d); renderEstimate(); }
+function estToggle(lineId, include) {
+  let reason = "";
+  if (!include) { reason = prompt("Why skip it? (e.g. not needed, sell as is, customer will do)"); if (!reason) return; }
+  const d = estDraft(); d[lineId] = Object.assign(d[lineId] || {}, { lineId: lineId, include: include, skipReason: reason }); estSaveDraft(d); renderEstimate();
+}
+async function estSend(approve) {
+  const al = document.getElementById("alert-est-act");
+  const L = estLocal();
+  if (approve && !confirm("Approve " + rs(L.total) + " for " + estMachine + "? Clock 2 starts now.")) return;
+  showBusyOverlay();
+  try {
+    const data = await callApi("saveEstimate", { machine: estMachine, changes: Object.values(estDraft()), approve: approve });
+    if (data.success || data.saved) { estSaveDraft({}); }
+    if (data.success) { estCur = data; pcacheSave("est_" + estMachine, data); renderEstimate(); showToast(approve ? "Estimate approved." : "Saved."); estList = null; loadNotifications(true); }
+    else {
+      const msg = data.error || "Could not save.";
+      if (data.saved) { await openEstimate(estMachine); }
+      showAlert(document.getElementById("alert-est-act") || document.getElementById("alert-est"), "error", msg);
+    }
+  } catch (e) { showAlert(al, "error", "No connection - your changes are kept on this phone."); }
+  finally { hideBusyOverlay(); }
+}
+async function estSendBack() {
+  const note = prompt("What must be checked again?");
+  if (!note) return;
+  showBusyOverlay();
+  try {
+    const data = await callApi("sendBackEstimate", { machine: estMachine, note: note });
+    if (!data.success) { showAlert(document.getElementById("alert-est-act"), "error", data.error); return; }
+    showToast("Sent back to inspection.");
+    showScreen("screen-est-list"); openEstimateList(); loadNotifications(true);
+  } catch (e) { showAlert(document.getElementById("alert-est-act"), "error", "No connection."); }
+  finally { hideBusyOverlay(); }
 }
 
 
