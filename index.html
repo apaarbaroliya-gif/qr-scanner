@@ -194,14 +194,31 @@
     <div class="title">Infra Junction</div>
     <div class="subtitle">Workshop Web App</div>
     <div class="card">
-      <label>Username</label>
-      <input type="text" id="login-username" maxlength="15" autocomplete="username" placeholder="Username">
-      <label>Password</label>
-      <input type="password" id="login-password" maxlength="15" autocomplete="current-password" placeholder="Password">
+      <label>Employee Code</label>
+      <input type="text" id="login-username" maxlength="20" autocomplete="username" autocapitalize="characters" placeholder="e.g. AW1621">
+      <label>PIN <span style="color:var(--muted)">(4 digits)</span></label>
+      <input type="password" id="login-password" maxlength="4" inputmode="numeric" pattern="[0-9]*" autocomplete="current-password" placeholder="&#8226;&#8226;&#8226;&#8226;"
+        onkeydown="if(event.key==='Enter')doLogin()">
       <button class="btn btn-primary" id="btn-login" onclick="doLogin()">Login</button>
       <div class="alert" id="alert-login"></div>
     </div>
-    <button class="link-btn" onclick="showScreen('screen-register')">New here? Register</button>
+    <div class="subtitle" style="margin-top:14px">First time, or forgot your PIN? Ask the admin for a one-time PIN.</div>
+  </div>
+
+  <!-- SCREEN: SET YOUR OWN PIN (after logging in with a one-time PIN) -->
+  <div class="screen" id="screen-set-pin">
+    <div class="title" style="margin-top:24px">Choose your PIN</div>
+    <div class="subtitle" id="setpin-hello">Pick 4 digits only you know. You will use them every time you log in.</div>
+    <div class="card">
+      <label>New PIN</label>
+      <input type="password" id="setpin-new" maxlength="4" inputmode="numeric" pattern="[0-9]*" autocomplete="new-password" placeholder="&#8226;&#8226;&#8226;&#8226;">
+      <label>Type it again</label>
+      <input type="password" id="setpin-confirm" maxlength="4" inputmode="numeric" pattern="[0-9]*" autocomplete="new-password" placeholder="&#8226;&#8226;&#8226;&#8226;"
+        onkeydown="if(event.key==='Enter')doSetPin()">
+      <button class="btn btn-primary" id="btn-setpin" onclick="doSetPin()">Save PIN and continue</button>
+      <div class="alert" id="alert-setpin"></div>
+    </div>
+    <button class="link-btn" onclick="showScreen('screen-login')">Back to Login</button>
   </div>
 
   <!-- SCREEN: REGISTER -->
@@ -718,6 +735,8 @@ const DEFAULT_MACHINE_TYPE = "3DX"; // only one Machine Type in use for now - PD
 // ============================================================
 let currentUser = null;
 let currentModules = [];
+let sessionToken = null;   // private session key from the server (PIN login)
+let pinSetupToken = null;  // short-lived key while choosing a new PIN
 let dropdownData = { machineNumbers: [] };
 let selectedMovementMachine = "";
 let selectedPdiMachine = "";
@@ -754,13 +773,28 @@ const MODULE_META = {
 // API HELPER
 // ============================================================
 async function callApi(action, payload) {
-  const body = Object.assign({ action: action }, payload || {});
+  const body = Object.assign({ action: action, token: sessionToken || "" }, payload || {});
   const res = await fetch(API_URL, {
     method: "POST",
     headers: { "Content-Type": "text/plain" },
     body: JSON.stringify(body)
   });
-  return await res.json();
+  const json = await res.json();
+  checkAuthReply(json);
+  return json;
+}
+
+// The server says the session is gone (expired, access removed, or another
+// app version): go back to the login screen. Saved offline work stays on the phone.
+function checkAuthReply(json) {
+  if (json && json.authRequired && currentUser) {
+    logout(true);
+    showToast(json.error || "Please log in again with your employee code and PIN.");
+  }
+}
+
+function saveSession() {
+  try { localStorage.setItem("wwa_user", JSON.stringify({ username: currentUser, modules: currentModules, token: sessionToken })); } catch (e) {}
 }
 
 function showProgressOverlay(label) {
@@ -791,6 +825,10 @@ function hideProgressOverlay() {
 // genuine web platform limitation, not something worth risking reliability
 // over, so the estimate is clearly still driven by the known payload size.
 function callApiWithProgress(action, payload, label, uploadWeight) {
+  return callApiWithProgressRaw(action, Object.assign({ token: sessionToken || "" }, payload || {}), label, uploadWeight)
+    .then(json => { checkAuthReply(json); return json; });
+}
+function callApiWithProgressRaw(action, payload, label, uploadWeight) {
   const upWeight = (typeof uploadWeight === "number") ? uploadWeight : 50;
   const downWeight = 100 - upWeight;
   const body = Object.assign({ action: action }, payload || {});
@@ -914,7 +952,7 @@ function showScreen(id) {
   window.scrollTo(0, 0);
   currentScreenRefreshFn = SCREEN_REFRESH_FUNCTIONS[id] || null;
   const fab = document.getElementById("refresh-fab");
-  if (id === "screen-login" || id === "screen-register") fab.classList.remove("show");
+  if (id === "screen-login" || id === "screen-register" || id === "screen-set-pin") fab.classList.remove("show");
   else fab.classList.add("show");
 }
 
@@ -950,31 +988,32 @@ window.addEventListener("popstate", function () {
 // LOGIN / REGISTER
 // ============================================================
 async function doLogin() {
-  const username = document.getElementById("login-username").value.trim();
-  const password = document.getElementById("login-password").value.trim();
+  const code = document.getElementById("login-username").value.trim().toUpperCase();
+  const pin = document.getElementById("login-password").value.trim();
   const alertEl = document.getElementById("alert-login");
   const btn = document.getElementById("btn-login");
   hideAlert(alertEl);
 
-  if (!username || !password) { showAlert(alertEl, "error", "Please enter username and password."); return; }
+  if (!code) { showAlert(alertEl, "error", "Please enter your employee code."); return; }
+  if (!/^\d{4}$/.test(pin)) { showAlert(alertEl, "error", "The PIN is 4 digits."); return; }
 
   btn.disabled = true; btn.innerHTML = '<span class="spinner"></span>Logging in...';
   showBusyOverlay();
   try {
-    const data = await callApi("login", { username, password });
-    if (data.success) {
-      currentUser = data.username;
-      currentModules = data.modules || [];
-      try { localStorage.setItem("wwa_user", JSON.stringify({ username: currentUser, modules: currentModules })); } catch (e) {}
-      await loadDropdownData();
-      renderHome();
-      showScreen("screen-home");
-      startSessionWatcher();
+    const data = await callApi("loginPin", { code, pin });
+    if (data.success && data.mustChangePin) {
+      pinSetupToken = data.setupToken;
+      document.getElementById("login-password").value = "";
+      document.getElementById("setpin-new").value = "";
+      document.getElementById("setpin-confirm").value = "";
+      hideAlert(document.getElementById("alert-setpin"));
+      document.getElementById("setpin-hello").textContent = "Hello " + (data.username || "") +
+        ". Pick 4 digits only you know. You will use them every time you log in.";
+      showScreen("screen-set-pin");
+    } else if (data.success) {
+      await finishLogin(data);
     } else {
       showAlert(alertEl, "error", data.error || "Login failed.");
-      if (data.needsRegistration) {
-        showAlert(alertEl, "error", (data.error || "") + " Tap 'Register' below.");
-      }
     }
   } catch (e) {
     showAlert(alertEl, "error", "Could not connect to server. Check your internet connection.");
@@ -982,6 +1021,47 @@ async function doLogin() {
     btn.disabled = false; btn.innerHTML = "Login";
     hideBusyOverlay();
   }
+}
+
+async function doSetPin() {
+  const p1 = document.getElementById("setpin-new").value.trim();
+  const p2 = document.getElementById("setpin-confirm").value.trim();
+  const alertEl = document.getElementById("alert-setpin");
+  const btn = document.getElementById("btn-setpin");
+  hideAlert(alertEl);
+  if (!/^\d{4}$/.test(p1)) { showAlert(alertEl, "error", "The PIN must be exactly 4 digits."); return; }
+  if (p1 !== p2) { showAlert(alertEl, "error", "The two PINs do not match."); return; }
+
+  btn.disabled = true; btn.innerHTML = '<span class="spinner"></span>Saving...';
+  showBusyOverlay();
+  try {
+    const data = await callApi("setPin", { setupToken: pinSetupToken, newPin: p1 });
+    if (data.success) {
+      pinSetupToken = null;
+      showToast("PIN saved. Use it next time you log in.");
+      await finishLogin(data);
+    } else {
+      showAlert(alertEl, "error", data.error || "Could not save the PIN.");
+      if (data.expired) setTimeout(() => showScreen("screen-login"), 2000);
+    }
+  } catch (e) {
+    showAlert(alertEl, "error", "Could not connect to server. Check your internet connection.");
+  } finally {
+    btn.disabled = false; btn.innerHTML = "Save PIN and continue";
+    hideBusyOverlay();
+  }
+}
+
+async function finishLogin(data) {
+  currentUser = data.username;
+  currentModules = data.modules || [];
+  sessionToken = data.token;
+  saveSession();
+  document.getElementById("login-password").value = "";
+  await loadDropdownData();
+  renderHome();
+  showScreen("screen-home");
+  startSessionWatcher();
 }
 
 async function doRegister() {
@@ -1012,7 +1092,9 @@ async function doRegister() {
   }
 }
 
-function logout() {
+function logout(sessionAlreadyGone) {
+  if (!sessionAlreadyGone && sessionToken) callApi("logout", {}).catch(() => {});   // ends the session on the server too
+  sessionToken = null;
   try { localStorage.removeItem(PCACHE_PREFIX + notifCacheKey()); } catch (e) {}
   switchHomeTab("home");
   renderNotifications([], 0);
@@ -3898,7 +3980,8 @@ function initApp() {
     if (raw) saved = JSON.parse(raw);
   } catch (e) { saved = null; }
 
-  if (saved && saved.username) {
+  if (saved && saved.username && saved.token) {
+    sessionToken = saved.token;
     // Show Home immediately with cached data for a fast, offline-friendly open...
     currentUser = saved.username;
     currentModules = saved.modules || [];
@@ -3921,7 +4004,7 @@ async function syncSessionWithServer() {
     if (data.success) {
       const modulesChanged = JSON.stringify(data.modules) !== JSON.stringify(currentModules);
       currentModules = data.modules || [];
-      try { localStorage.setItem("wwa_user", JSON.stringify({ username: currentUser, modules: currentModules })); } catch (e) {}
+      saveSession();
       if (modulesChanged && document.getElementById("screen-home").classList.contains("active")) {
         renderHome();
         showToast("Your available modules were updated.");
