@@ -206,7 +206,8 @@
   .wb-seg button { flex:1; padding: 10px; border-radius: 10px; border:1px solid var(--border); background: var(--bg); color: var(--text); font-size: 14px; cursor:pointer; }
   .wb-seg button.on { border-color: var(--accent); background: rgba(242,185,12,.15); font-weight:700; }
   .wb-warn { font-size: 12px; color: #ff7b72; margin-top: 8px; }
-  .wb-check { display:inline; color: var(--text); margin-left: 6px; }
+  .wb-check { display:flex !important; align-items:center; gap:8px; color: var(--text); margin: 8px 0 0 !important; font-size: 13px; }
+  .wb-check input { width:auto !important; margin:0; }
   .wb-rc select, .wb-rc input { margin-top: 8px; }
   #wb-sheet { position: fixed; inset: 0; background: rgba(0,0,0,.55); z-index: 150; display:none; align-items:flex-end; justify-content:center; }
   #wb-sheet.show { display:flex; }
@@ -215,6 +216,11 @@
   .wb-rw { border-left: 4px solid var(--warning); }
   .wb-rw.late { border-left-color: var(--danger); }
   .wb-rw-type { font-size: 12px; color: var(--warning); margin: 4px 0; font-weight:700; }
+  .wb-prio { font-size: 11px; font-weight:700; padding: 2px 7px; border-radius: 10px; background: rgba(46,160,67,.18); color: #56d364; white-space: nowrap; }
+  .wb-prio.soon { background: rgba(210,153,34,.2); color: var(--warning); }
+  .wb-prio.over { background: rgba(218,54,51,.2); color: #ff7b72; }
+  .wb-cant { font-size: 12px; color: #ff7b72; margin-top: 3px; font-weight:700; }
+  .wb-need { font-size: 12px; color: #79c0ff; margin-top: 3px; font-weight:700; }
   .wb-rw-tag { display:inline-block; font-size: 11px; font-weight:700; color: var(--warning); margin-top: 3px; }
 </style>
 </head>
@@ -4186,6 +4192,7 @@ async function wbUpload(quiet) {
 function wbActionLabel(a) {
   if (a.type === "ROLLCALL") return "Roll-call";
   const names = { BRING_IN: "Bring in", MOVE: "Move", SET_STATE: a.state || "State", PDI_DONE: "PDI Done", RFS: "RFS",
+    REQUEST_BAY: "Bay request", CANCEL_REQUEST: "Cancel bay request", SET_CONDITION: "Machine condition",
     BOOKED: "Booked", BOOKING_CANCELLED: "Booking cancelled", DO_RECEIVED: "DO received", SOLD: "Sold",
     REWORK_RAISE: "Rework request", REWORK_START: "Start rework", REWORK_DONE: "Rework done" };
   return (names[a.type] || a.type) + " " + (a.machine || "") + (a.toBay ? " → " + a.toBay : "");
@@ -4224,10 +4231,19 @@ function wbLocalView() {
         pending[it.machine] = true;
       });
       v.rollcall.done = true; v.rollcall.overdue = false; v.rollcall.by = currentUser; v.rollcall.pending = true;
+    } else if ((a.type === "REQUEST_BAY" || a.type === "CANCEL_REQUEST") && !find(a.machine)) {
+      const inv = v.inventory.filter(m => m.machineNumber === a.machine)[0];
+      if (inv) inv.needsType = a.type === "REQUEST_BAY" ? a.needsType : "";
     } else if (a.type !== "REWORK_START") {
       const x = find(a.machine); if (!x) return;
       pending[a.machine] = true;
-      if (a.type === "MOVE") x.bay = a.toBay;
+      if (a.type === "MOVE") { x.bay = a.toBay; if (x.needsType && wbBayType(v, a.toBay) === x.needsType) { x.needsType = ""; x.thenType = ""; if (x.stopReason === "Waiting for free bay") { x.workState = "Working"; x.stopReason = ""; } } }
+      if (a.type === "REQUEST_BAY") { x.needsType = a.needsType; x.thenType = a.thenType || ""; x.requestSince = now; if (a.stopWork) { x.workState = "Stopped"; x.stopReason = "Waiting for free bay"; x.stateSince = now; } }
+      if (a.type === "CANCEL_REQUEST") { x.needsType = ""; x.thenType = ""; if (x.stopReason === "Waiting for free bay") { x.workState = "Working"; x.stopReason = ""; } }
+      if (a.type === "SET_CONDITION") {
+        if (a.runs === "No") Object.assign(x, { machineRuns: "No", cantRunCause: a.cause, cantRunJob: a.job, howToMove: a.howToMove, tempStep: a.tempStep || "", tempMinutes: a.tempMinutes || "" });
+        else Object.assign(x, { machineRuns: "Yes", cantRunCause: "", cantRunJob: "", howToMove: "", tempStep: "", tempMinutes: "" });
+      }
       if (a.type === "SET_STATE") { x.workState = a.state; x.stopReason = a.state === "Stopped" ? a.reason : ""; x.stateSince = now; }
       if (a.type === "PDI_DONE") x.pdiDone = now;
       if (a.type === "RFS") v.machines = v.machines.filter(m => m.machineNumber !== a.machine);
@@ -4249,6 +4265,15 @@ function wbLocalView() {
   v.pending = pending;
   return v;
 }
+
+// Purchase priority: days left of the TAT the Purchase team set (counted from Stock In date).
+function wbPrioChip(m) {
+  if (!m || !m.prioDays || m.daysLeft == null) return "";
+  const over = m.daysLeft < 0;
+  return ' <span class="wb-prio' + (over ? ' over' : m.daysLeft <= 3 ? ' soon' : '') + '">\u23F1 ' + (over ? (-m.daysLeft) + ' d over' : m.daysLeft + ' d left') + '</span>';
+}
+function wbBayType(v, code) { const b = v.bays.filter(x => x.code === code)[0]; return b ? b.type : ""; }
+function wbLimitedTypes(v) { const t = []; v.bays.forEach(b => { if (!b.unlimited && t.indexOf(b.type) === -1) t.push(b.type); }); return t; }
 
 function wbSwitchView(view) {
   wbView = view;
@@ -4299,6 +4324,23 @@ function renderWorkshopBoard() {
     });
   }
 
+  (v.queue || []).forEach(q => {
+    const waiting = q.waiting.filter(w => !(v.machines.filter(m => m.machineNumber === w.machineNumber && !m.needsType)[0]));
+    if (!waiting.length) return;
+    const free = q.freeBays.filter(code => !v.machines.some(m => m.bay === code));
+    html += '<div class="wb-section">\u23F3 Waiting for ' + escHtml(q.type) + ' bay (' + waiting.length + ')' +
+      (free.length ? ' \u00B7 <span style="color:var(--success)">free: ' + escHtml(free.join(", ")) + '</span>' : ' \u00B7 all full') + '</div>';
+    waiting.forEach((w, i) => {
+      const firstMovable = waiting.filter(x => x.movable !== false)[0];
+      const canSend = free.length && firstMovable && w.machineNumber === firstMovable.machineNumber && (w.inside ? v.perms.move : v.perms.bringIn);
+      html += '<div class="wb-inv"><div><b>#' + (i + 1) + ' ' + escHtml(w.machineNumber) + '</b> <span class="wb-muted">' + escHtml(w.model || "") +
+        (w.inside ? ' \u00B7 in ' + escHtml(w.bay || "?") : ' \u00B7 Inventory') + '</span><div class="wb-muted">' + escHtml(w.reason) +
+        (w.thenType ? ' \u00B7 then ' + escHtml(w.thenType) : '') + '</div>' + (w.cantRun ? '<div class="wb-cant">\u26D4 Can\'t run' + (w.tempStep ? ' \u00B7 temp step: ' + escHtml(w.tempStep) : ' \u00B7 skipped') + '</div>' : '') + '</div>' +
+        (canSend ? '<button class="btn btn-success wb-small" onclick="wbSendNext(\'' + escHtml(w.machineNumber) + '\',\'' + escHtml(free[0]) + '\',' + (w.inside ? 'true' : 'false') + ')">Send to ' + escHtml(free[0]) + '</button>' : '') +
+        '</div>';
+    });
+  });
+
   const byBay = {};
   inWs.forEach(x => { (byBay[x.bay || ""] = byBay[x.bay || ""] || []).push(x); });
   const noBay = byBay[""] || [];
@@ -4324,9 +4366,11 @@ function renderWorkshopBoard() {
 
   html += '<div class="wb-section">Waiting to come in · Inventory (' + v.inventory.length + ')</div>';
   html += v.inventory.length ? v.inventory.map(m =>
-    '<div class="wb-inv"><div><b>' + escHtml(m.machineNumber) + '</b> <span class="wb-muted">' + escHtml(m.model) + ' · ' + escHtml(m.rcNo) + '</span>' +
-    (m.daysWaiting != null ? '<div class="wb-muted">' + m.daysWaiting + ' days since stock-in</div>' : '') + '</div>' +
-    (v.perms.bringIn ? '<button class="btn btn-outline wb-small" onclick="wbOpenBringIn(\'' + escHtml(m.machineNumber) + '\')">Bring in</button>' : '') +
+    '<div class="wb-inv"><div><b>' + escHtml(m.machineNumber) + '</b>' + wbPrioChip(m) + ' <span class="wb-muted">' + escHtml(m.model) + ' \u00B7 ' + escHtml(m.rcNo) + '</span>' +
+    (m.daysWaiting != null ? '<div class="wb-muted">' + m.daysWaiting + ' days since stock-in' + (m.prioDays ? ' \u00B7 Purchase TAT ' + m.prioDays + ' d' : '') + '</div>' : '') +
+    (m.needsType ? '<div class="wb-need">\u23F3 queued for ' + escHtml(m.needsType) + '</div>' : '') + '</div>' +
+    (v.perms.bringIn ? '<div style="display:flex;gap:6px"><button class="btn btn-outline wb-small" onclick="wbOpenRequest(\'' + escHtml(m.machineNumber) + '\',true)">Queue</button>' +
+      '<button class="btn btn-outline wb-small" onclick="wbOpenBringIn(\'' + escHtml(m.machineNumber) + '\')">Bring in</button></div>' : '') +
     '</div>').join("") : '<div class="wb-empty-line">None</div>';
   html += '<div class="task-count-text">Your role: ' + escHtml(v.role || "-") + (wbBoard.serverTime ? ' · board from ' + new Date(wbBoard.serverTime).toLocaleTimeString("en-IN", { hour: "2-digit", minute: "2-digit" }) : '') + '</div>';
   body.innerHTML = html;
@@ -4337,11 +4381,13 @@ function wbTile(code, x, v) {
   const cls = x.workState === "Working" ? "green" : (x.workState === "Stopped" ? "red" : "");
   return '<div class="wb-tile ' + cls + '" onclick="wbOpenMachine(\'' + escHtml(x.machineNumber) + '\')">' +
     '<div class="wb-code">' + escHtml(code || "?") + (v.pending[x.machineNumber] ? ' <span title="not uploaded yet">⏳</span>' : '') + '</div>' +
-    '<div class="wb-mn">' + escHtml(x.machineNumber) + (x.stage === "Rework" ? ' <span class="wb-rw-tag">\uD83D\uDD27 Rework</span>' : '') + '</div>' +
-    '<div class="wb-muted">' + escHtml(x.model || "") + '</div>' +
+    '<div class="wb-mn">' + escHtml(x.machineNumber) + wbPrioChip(x) + (x.stage === "Rework" ? ' <span class="wb-rw-tag">\uD83D\uDD27 Rework</span>' : '') + '</div>' +
+    '<div class="wb-muted">' + escHtml(x.model || "") + (x.aging != null ? ' \u00B7 ' + x.aging + ' d old' : '') + '</div>' +
     '<div class="wb-state">' + (x.workState === "Working" ? "🟢 Working" : x.workState === "Stopped" ? "🔴 " + escHtml(x.stopReason) : "⚪ Not set") +
     (x.stateSince ? ' · ' + wbAgo(x.stateSince) : '') + '</div>' +
-    (x.pdiDone ? '<div class="wb-muted">✔ PDI done</div>' : '') + '</div>';
+    (x.machineRuns === "No" ? '<div class="wb-cant">\u26D4 Can\'t run' + (x.howToMove === "Temporary step" ? ' \u00B7 temp step' : '') + '</div>' : '') +
+    (x.needsType ? '<div class="wb-need">\u23F3 needs ' + escHtml(x.needsType) + (x.thenType ? ' \u2192 ' + escHtml(x.thenType) : '') + '</div>' : '') +
+    (x.pdiDone ? '<div class="wb-muted">\u2714 PDI done</div>' : '') + '</div>';
 }
 
 // ---------- pop-up (bottom sheet) ----------
@@ -4363,17 +4409,41 @@ function wbOpenMachine(mn) {
   const x = v.machines.filter(m => m.machineNumber === mn)[0];
   if (!x) return;
   const p = v.perms;
-  const reason = v.reasons.filter(r => r.reason === x.stopReason)[0];
-  const blocked = x.workState === "Stopped" && reason && reason.cantMove;
+  const blocked = x.machineRuns === "No";
   wbSheetCtx = { machine: mn, blocked: blocked };
   let h = '<h3>' + escHtml(mn) + ' <span class="wb-muted">' + escHtml(x.model || "") + '</span></h3>' +
     '<div class="wb-muted">' + escHtml(x.rcNo || "") + ' · Bay ' + escHtml(x.bay || "not set") +
     (x.workshopIn ? ' · in workshop ' + wbAgo(x.workshopIn) : '') + '</div>';
   if (p.move) {
     h += '<label>Move to bay</label><select id="wb-move-bay">' + wbFreeBayOptions(v, mn, x.bay) + '</select>';
-    if (blocked) h += '<div class="wb-warn">Marked "' + escHtml(x.stopReason) + '" - it cannot be moved.' +
-      (p.override ? ' <label class="wb-check"><input type="checkbox" id="wb-override"> Override (WM)</label>' : '') + '</div>';
+    if (blocked) h += '<div class="wb-warn">\u26D4 Can\'t run' + (x.cantRunJob ? ' (' + escHtml(x.cantRunJob) + ')' : '') + ' - cannot be moved.' +
+      (x.howToMove === "Temporary step" ? '<br><label class="wb-check" style="margin-left:0"><input type="checkbox" id="wb-tempdone"> Temporary step done: ' + escHtml(x.tempStep) + (x.tempMinutes ? ' (~' + x.tempMinutes + ' min)' : '') + '</label>' : '') +
+      (p.override ? '<br><label class="wb-check" style="margin-left:0"><input type="checkbox" id="wb-override"> Override (WM)</label>' : '') + '</div>';
     h += '<button class="btn btn-outline" onclick="wbDoMove()">Move</button>';
+    if (x.needsType) {
+      h += '<div class="wb-need" style="margin-top:10px">\u23F3 Waiting for a ' + escHtml(x.needsType) + ' bay' + (x.thenType ? ', then ' + escHtml(x.thenType) : '') +
+        (x.requestSince ? ' \u00B7 since ' + wbAgo(x.requestSince) : '') + '</div><button class="btn btn-outline" onclick="wbDoCancelRequest()">Cancel bay request</button>';
+    } else {
+      h += '<button class="btn btn-outline" onclick="wbOpenRequest(\'' + escHtml(mn) + '\',false)">\u23F3 Needs a bay (all full)\u2026</button>';
+    }
+  }
+  if (p.status) {
+    h += '<label>Machine condition</label>';
+    if (x.machineRuns === "No") {
+      h += '<div class="wb-cant">\u26D4 Can\'t run \u00B7 ' + escHtml(x.cantRunCause) + (x.cantRunJob ? ': ' + escHtml(x.cantRunJob) : '') + '<br>To move: ' + escHtml(x.howToMove) +
+        (x.tempStep ? ' \u2013 ' + escHtml(x.tempStep) + (x.tempMinutes ? ' (~' + x.tempMinutes + ' min)' : '') : '') + '</div>' +
+        '<select id="wb-resolved"><option value="">How was it made to run?</option>' + (v.resolvedHow || []).map(r => '<option>' + escHtml(r) + '</option>').join("") + '</select>' +
+        '<input type="text" id="wb-resolved-note" maxlength="200" placeholder="Note (optional)">' +
+        '<button class="btn btn-outline" onclick="wbDoRunsAgain()">\uD83D\uDE9C Runs again</button>';
+    } else {
+      h += '<button class="btn btn-outline" onclick="document.getElementById(\'wb-cond-box\').style.display=\'block\';this.style.display=\'none\'">\u26D4 Machine can\'t run\u2026</button>' +
+        '<div id="wb-cond-box" style="display:none"><select id="wb-cause"><option value="">Why can\'t it run?</option><option>Work in progress</option><option>Fault</option></select>' +
+        '<input type="text" id="wb-job" maxlength="150" placeholder="Which job stopped it? (e.g. hydraulic pump removed)">' +
+        '<select id="wb-howmove" onchange="document.getElementById(\'wb-temp-box\').style.display=this.value===\'Temporary step\'?\'block\':\'none\'"><option value="">How can it be moved?</option><option>Finish job first</option><option>Temporary step</option></select>' +
+        '<div id="wb-temp-box" style="display:none"><input type="text" id="wb-tempstep" maxlength="200" placeholder="Temporary step (e.g. refit battery cable)">' +
+        '<input type="number" id="wb-tempmin" min="1" max="600" placeholder="Minutes it takes"></div>' +
+        '<button class="btn btn-danger" onclick="wbDoCantRun()">Save: can\'t run</button></div>';
+    }
   }
   if (p.status) {
     h += '<label>Work state</label><div class="wb-seg">' +
@@ -4402,9 +4472,12 @@ function wbOpenMachine(mn) {
 function wbDoMove() {
   const to = document.getElementById("wb-move-bay").value;
   const ov = document.getElementById("wb-override");
+  const td = document.getElementById("wb-tempdone");
   const a = { type: "MOVE", machine: wbSheetCtx.machine, toBay: to };
-  if (wbSheetCtx.blocked) {
-    if (!ov || !ov.checked) { showAlert(document.getElementById("alert-wb-sheet"), "error", "This machine cannot be moved (see the reason)."); return; }
+  if (wbSheetCtx.blocked && td && td.checked) {
+    a.tempDone = true;
+  } else if (wbSheetCtx.blocked) {
+    if (!ov || !ov.checked) { showAlert(document.getElementById("alert-wb-sheet"), "error", "This machine can't run. Tick the temporary step (if done) or ask the WM to override."); return; }
     const note = prompt("Why is it being moved?");
     if (!note) return;
     a.override = true; a.note = note;
@@ -4412,6 +4485,62 @@ function wbDoMove() {
   wbQueueAction(a);
   wbCloseSheet();
 }
+function wbOpenRequest(mn, fromInventory) {
+  const v = wbLocalView();
+  const types = wbLimitedTypes(v);
+  wbSheetCtx = { machine: mn };
+  document.getElementById("wb-sheet-body").innerHTML = '<h3>' + escHtml(mn) + ' needs a bay</h3>' +
+    '<div class="wb-muted">When a bay of this type becomes free, the Workshop Manager is told which waiting machine goes next.</div>' +
+    '<label>Bay type needed now</label><select id="wb-need">' + '<option value="">Choose...</option>' + types.map(t => '<option>' + escHtml(t) + '</option>').join("") + '</select>' +
+    '<label>Then (next step, optional)</label><select id="wb-then"><option value="">-</option>' + types.map(t => '<option>' + escHtml(t) + '</option>').join("") + '</select>' +
+    (fromInventory ? '' : '<label class="wb-check" style="margin-left:0;display:block;margin-top:12px"><input type="checkbox" id="wb-stopwork" checked> Work has stopped until it moves</label>') +
+    '<div class="alert" id="alert-wb-sheet"></div>' +
+    '<button class="btn btn-primary" onclick="wbDoRequest()">Add to queue</button><button class="btn btn-outline" onclick="wbCloseSheet()">Cancel</button>';
+  document.getElementById("wb-sheet").classList.add("show");
+}
+function wbDoRequest() {
+  const need = document.getElementById("wb-need").value;
+  if (!need) { showAlert(document.getElementById("alert-wb-sheet"), "error", "Choose the bay type."); return; }
+  const sw = document.getElementById("wb-stopwork");
+  wbQueueAction({ type: "REQUEST_BAY", machine: wbSheetCtx.machine, needsType: need, thenType: document.getElementById("wb-then").value, stopWork: !!(sw && sw.checked) });
+  wbCloseSheet();
+}
+function wbDoCancelRequest() {
+  wbQueueAction({ type: "CANCEL_REQUEST", machine: wbSheetCtx.machine });
+  wbCloseSheet();
+}
+function wbSendNext(mn, bay, inside) {
+  if (inside) {
+    const v = wbLocalView();
+    const x = v.machines.filter(m => m.machineNumber === mn)[0];
+    if (x && x.machineRuns === "No") { wbOpenMachine(mn); showToast("This machine can't run - do the temporary step or override."); return; }
+    if (!confirm("Move " + mn + " to " + bay + "?")) return;
+    wbQueueAction({ type: "MOVE", machine: mn, toBay: bay });
+  } else {
+    if (!confirm("Bring " + mn + " in to " + bay + "?")) return;
+    wbQueueAction({ type: "BRING_IN", machine: mn, toBay: bay });
+  }
+}
+function wbDoCantRun() {
+  const al = document.getElementById("alert-wb-sheet");
+  const a = { type: "SET_CONDITION", machine: wbSheetCtx.machine, runs: "No",
+    cause: document.getElementById("wb-cause").value, job: document.getElementById("wb-job").value.trim(),
+    howToMove: document.getElementById("wb-howmove").value, tempStep: document.getElementById("wb-tempstep").value.trim(),
+    tempMinutes: document.getElementById("wb-tempmin").value };
+  if (!a.cause) { showAlert(al, "error", "Choose why it can't run."); return; }
+  if (a.cause === "Work in progress" && !a.job) { showAlert(al, "error", "Type which job stopped it."); return; }
+  if (!a.howToMove) { showAlert(al, "error", "Choose how it can be moved."); return; }
+  if (a.howToMove === "Temporary step" && !a.tempStep) { showAlert(al, "error", "Describe the temporary step."); return; }
+  wbQueueAction(a);
+  wbCloseSheet();
+}
+function wbDoRunsAgain() {
+  const how = document.getElementById("wb-resolved").value;
+  if (!how) { showAlert(document.getElementById("alert-wb-sheet"), "error", "Choose how it was made to run."); return; }
+  wbQueueAction({ type: "SET_CONDITION", machine: wbSheetCtx.machine, runs: "Yes", resolvedHow: how, note: document.getElementById("wb-resolved-note").value.trim() });
+  wbCloseSheet();
+}
+
 function wbDoState(state) {
   const a = { type: "SET_STATE", machine: wbSheetCtx.machine, state: state };
   if (state === "Stopped") {
