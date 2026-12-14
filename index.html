@@ -4972,6 +4972,10 @@ async function renderInspection() {
   h += '<div class="task-count-text">' + done + '/' + groups.length + ' groups · ' + L.findings.length + ' problem(s) · walk-around ' + walkDone + '/' + inspPack.walkShots.length + '</div>' +
     '<div class="insp-bar"><div style="width:' + Math.round(100 * (done + walkDone) / Math.max(1, groups.length + inspPack.walkShots.length)) + '%"></div></div>';
 
+  const paper = L.st.findings.filter(f => f.group === "Paper - not matched");
+  if (paper.length) h += '<div class="wb-section">\uD83D\uDCDD From the paper report - not matched to a check point (' + paper.length + ')</div>' +
+    '<div class="card" style="font-size:13px">' + paper.map(f => '\u2022 ' + escHtml(String(f.note || "").replace(/^Paper: /, ""))).join("<br>") +
+    '<div class="wb-muted" style="margin-top:6px">Check these on the machine and tick the matching problems in their groups.</div></div>';
   h += '<div class="wb-section">📷 Walk-around photos</div><div class="insp-shots">' + inspPack.walkShots.map(s => {
     const n = photoCount("Walk-around", s);
     return '<button class="insp-shot ' + (n ? "ok" : "") + '"' + lock + ' onclick="inspTakePhoto(\'walk\',\'' + escHtml(s) + '\')">' + (n ? "✔ " : "📷 ") + escHtml(s) + '</button>';
