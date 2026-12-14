@@ -231,6 +231,7 @@
   .insp-pt { border-bottom: 1px solid var(--border); padding: 10px 0; }
   .insp-pt .wb-check span { line-height: 1.3; }
   .sr-card { padding: 12px; margin-bottom: 10px; }
+  .pr-late { border-color: #f87171 !important; }
   .jobs-card { padding: 10px 12px; margin-bottom: 8px; }
   .jobs-card.closed { opacity: .75; }
   .jobs-card .btn { margin: 6px 0 2px !important; }
@@ -770,6 +771,16 @@
     <input type="file" id="jobs-cam" accept="image/*" capture="environment" style="display:none" onchange="jobsPhotoChosen(this)">
   </div>
 
+  <!-- SCREEN: PARTS RETURN (parts room) -->
+  <div class="screen" id="screen-pr">
+    <div class="topbar" style="margin-right:48px">
+      <button class="btn-outline" onclick="goHome()">&larr; Back</button>
+      <span class="page-title" style="flex:1">Parts Return</span>
+    </div>
+    <div class="alert" id="alert-pr" style="white-space:pre-line"></div>
+    <div id="pr-body"></div>
+  </div>
+
   <!-- SCREEN: SALES BOARD -->
   <div class="screen" id="screen-sboard">
     <div class="topbar" style="margin-right:48px">
@@ -975,7 +986,8 @@ const MODULE_META = {
   "Item Matching": { icon: "&#128279;", desc: "Match each Zoho part to the problem and solution it was used for" },
   "Solution Review": { icon: "&#9989;", desc: "Admin: check new solutions and save them to the Master" },
   "Master Learning": { icon: "&#128202;", desc: "Admin: Master changes suggested from real parts and hours" },
-  "Jobs Done": { icon: "&#128736;", desc: "Close each problem when fixed, with an after photo" }
+  "Jobs Done": { icon: "&#128736;", desc: "Close each problem when fixed, with an after photo" },
+  "Parts Return": { icon: "&#128230;", desc: "Parts room: confirm parts returned or sent to another machine" }
 };
 
 // ============================================================
@@ -1160,6 +1172,7 @@ const SCREEN_REFRESH_FUNCTIONS = {
   "screen-sr": () => openSolutionReview(),
   "screen-lrn": () => openLearning(false),
   "screen-jobs": () => openJobs(true),
+  "screen-pr": () => openPartsReturn(),
   "screen-est": () => openEstimate(estMachine),
   "screen-insp": () => openInspection(inspMachine)
 };
@@ -1558,6 +1571,10 @@ async function openModule(mod) {
     wbSwitchView("bays");
     showScreen("screen-wboard");
     await openWorkshopBoard(false);
+  } else if (mod === "Parts Return") {
+    hideAlert(document.getElementById("alert-pr"));
+    showScreen("screen-pr");
+    await openPartsReturn();
   } else if (mod === "Jobs Done") {
     hideAlert(document.getElementById("alert-jobs"));
     jobsMachine = null;
@@ -5526,7 +5543,8 @@ function renderItemMatching() {
   let h = '<div class="est-totals"><div><span>Waiting</span><b>' + p.pending + '</b></div><div><span>Late (before today)</span><b class="' + (p.overdue ? 'wb-cant' : '') + '">' + p.overdue + '</b></div></div>' +
     '<div class="wb-muted">Match yesterday\'s parts before ' + escHtml(p.deadline) + '. Matched today: ' + p.matchedToday + '</div>';
   if (!p.canMatch) h += '<div class="wb-warn">You can see the list, but only the Workshop Manager / Mech Incharge can match.</div>';
-  if (!p.machines.length) h += '<div class="notif-empty">✅ All parts are matched.</div>';
+  h += imReturnsHtml();
+  if (!p.machines.length) h += '<div class="notif-empty">\u2705 All parts are matched.</div>';
   p.machines.forEach(m => {
     const done = m.lines.filter(l => d[l.id]).length;
     const amt = m.lines.reduce((a, l) => a + l.amt, 0);
@@ -5538,7 +5556,8 @@ function renderItemMatching() {
       if (p.canMatch && m.lines.some(l => l.suggest && !d[l.id])) h += '<button class="btn btn-outline wb-small" onclick="imUseSuggestions(\'' + escHtml(m.machineNumber) + '\')">Use all suggestions</button>';
       m.lines.forEach(l => {
         const ch = d[l.id];
-        h += '<div class="im-line ' + (ch ? 'chosen' : (l.date < p.today ? 'late' : '')) + '"><div><b>' + escHtml(l.item) + '</b></div><div class="wb-muted">' + l.qty + ' × · ' + rs(l.amt) + ' · ' + escHtml(l.order) + ' · ' + escHtml(l.date) + '</div>';
+        h += '<div class="im-line ' + (ch ? 'chosen' : (l.date < p.today ? 'late' : '')) + '"><div><b>' + escHtml(l.item) + '</b></div><div class="wb-muted">' + l.qty + ' \u00D7 \u00B7 ' + rs(l.amt) + ' \u00B7 ' + escHtml(l.order) + ' \u00B7 ' + escHtml(l.date) + '</div>' +
+          (l.rejected ? '<div class="wb-warn">Parts room rejected your return: ' + escHtml(l.rejected) + ' - match it again</div>' : '');
         if (p.canMatch) {
           if (ch) h += '<div class="im-pick done" onclick="imPickSheet(\'' + l.id + '\')">✔ ' + escHtml(imChoiceText(ch)) + '<span class="wb-muted"> · change</span></div>';
           else h += '<div class="im-pick" onclick="imPickSheet(\'' + l.id + '\')">' + (l.suggest ? '⭐ Suggested: ' + escHtml(imSolText(l.suggest)) + '<span class="wb-muted"> · tap to choose</span>' : 'Choose problem → solution…') + '</div>';
@@ -6040,6 +6059,72 @@ async function jobsUpload(quiet) {
     jobsUploading = false;
     if (document.getElementById("screen-jobs").classList.contains("active")) jobsRender();
   }
+}
+
+
+// ============================================================
+// PARTS RETURN (parts room) - confirm parts the Workshop Manager marked
+// "Returned to store" or "Not for this machine", within 1 hour.
+// ============================================================
+let prPack = null;
+async function openPartsReturn() {
+  const al = document.getElementById("alert-pr");
+  if (!prPack) document.getElementById("pr-body").innerHTML = '<div class="notif-empty">Loading...</div>';
+  try {
+    const data = await callApi("getPartsReturns", {});
+    if (!data.success) { showAlert(al, "error", data.error || "Could not load."); return; }
+    prPack = data; hideAlert(al); renderPartsReturn();
+  } catch (e) { showAlert(al, "error", "No connection."); }
+}
+function prAgo(mins) { return mins < 60 ? mins + " min" : Math.floor(mins / 60) + " h " + (mins % 60) + " min"; }
+function renderPartsReturn() {
+  const p = prPack;
+  let h = '<div class="wb-muted">The Workshop Manager says these parts were not used on the machine. Confirm within ' + p.tat + ' min (workshop time).</div>';
+  if (!p.waiting.length) h += '<div class="notif-empty">✅ Nothing to confirm.</div>';
+  p.waiting.forEach(x => {
+    h += '<div class="card sr-card' + (x.late ? ' pr-late' : '') + '"><div><b>' + escHtml(x.item) + '</b></div>' +
+      '<div class="wb-muted">' + x.qty + ' × · ' + rs(x.amt) + ' · ' + escHtml(x.order) + ' · issued to ' + escHtml(x.mn) + '</div>' +
+      '<div style="margin:4px 0">' + (x.type === "Returned to store" ? '↩ <b>Returned to store</b>' : '↪ <b>Not for this machine</b>: ' + escHtml(x.note)) + '</div>' +
+      '<div class="' + (x.late ? 'wb-cant' : 'wb-muted') + '">by ' + escHtml(x.by) + ' · ' + prAgo(x.minutes) + ' ago' + (x.late ? ' · LATE' : ' · ' + x.left + ' min left') +
+      (x.reminded ? ' · 🔔 Workshop Manager is asking' : '') + '</div>';
+    if (p.canDecide) h += '<div class="sr-row"><div><button class="btn btn-success" onclick="prDecide(\'' + x.lineId + '\',\'confirm\')">✔ Confirm</button></div>' +
+      '<div><button class="btn btn-outline" onclick="prDecide(\'' + x.lineId + '\',\'reject\')">Reject…</button></div></div>';
+    h += '</div>';
+  });
+  if (p.done.length) h += '<div class="wb-section">Recently done</div>' + p.done.map(x => '<div class="wb-inv"><div><b>' + escHtml(x.item) + '</b> <span class="wb-muted">' + escHtml(x.mn) + '</span>' +
+    '<div class="wb-muted">' + escHtml(x.status) + ' by ' + escHtml(x.prBy) + (x.prNote ? ': ' + escHtml(x.prNote) : '') + '</div></div></div>').join("");
+  document.getElementById("pr-body").innerHTML = h;
+}
+async function prDecide(lineId, decision) {
+  const body = { lineId: lineId, decision: decision };
+  if (decision === "reject") { const n = prompt("Why reject? (e.g. part not received in store)"); if (!n || n.trim().length < 3) return; body.note = n.trim(); }
+  else { const n = prompt("Note (optional, e.g. kept in rack B2)", ""); if (n === null) return; body.note = n; }
+  showBusyOverlay();
+  try {
+    const data = await callApi("decidePartsReturn", body);
+    if (!data.success) { showAlert(document.getElementById("alert-pr"), "error", data.error || "Could not save."); return; }
+    prPack = data; renderPartsReturn(); showToast(decision === "confirm" ? "Confirmed." : "Rejected - sent back to the Workshop Manager."); loadNotifications(true);
+  } catch (e) { showAlert(document.getElementById("alert-pr"), "error", "No connection."); }
+  finally { hideBusyOverlay(); }
+}
+
+// Item Matching: parts waiting for the parts room
+function imReturnsHtml() {
+  const r = (imPack && imPack.returns) || [];
+  if (!r.length) return "";
+  const late = r.filter(x => x.late);
+  return '<div class="wb-section">Waiting for parts room (' + r.length + ')</div>' + r.map(x =>
+    '<div class="wb-inv' + (x.late ? ' pr-late' : '') + '"><div><b>' + escHtml(x.item) + '</b> <span class="wb-muted">' + escHtml(x.mn) + '</span><div class="' + (x.late ? 'wb-cant' : 'wb-muted') + '">' +
+    escHtml(x.type) + ' · ' + (x.late ? 'not confirmed for ' + prAgo(x.minutes) + ' - call the parts room' : x.left + ' min left') + (x.reminded ? ' · reminded' : '') + '</div></div></div>').join("") +
+    (late.length ? '<button class="btn btn-outline wb-small" onclick="imRemind()">🔔 Remind parts room (' + late.length + ')</button>' : '');
+}
+async function imRemind() {
+  const ids = (imPack.returns || []).filter(x => x.late).map(x => x.lineId);
+  try {
+    const data = await callApi("remindPartsRoom", { lineIds: ids });
+    if (data.success) { imPack.returns = data.returns; renderItemMatching(); showToast("Parts room reminded. Also call them to confirm."); }
+    else showAlert(document.getElementById("alert-im"), "error", data.error || "Could not send.");
+  } catch (e) { showAlert(document.getElementById("alert-im"), "error", "No connection."); }
 }
 
 
