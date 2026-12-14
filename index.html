@@ -231,6 +231,11 @@
   .insp-pt { border-bottom: 1px solid var(--border); padding: 10px 0; }
   .insp-pt .wb-check span { line-height: 1.3; }
   .sr-card { padding: 12px; margin-bottom: 10px; }
+  .jobs-card { padding: 10px 12px; margin-bottom: 8px; }
+  .jobs-card.closed { opacity: .75; }
+  .jobs-card .btn { margin: 6px 0 2px !important; }
+  .jobs-bar { height: 5px; background: var(--border); border-radius: 3px; margin-top: 5px; overflow: hidden; }
+  .jobs-bar div { height: 100%; background: #4ade80; }
   .lrn-tabs { display:flex; gap: 6px; margin: 10px 0; }
   .lrn-tabs button { flex:1; padding: 8px; border-radius: 10px; border:1px solid var(--border); background: transparent; color: var(--text, #fff); font-size: 13px; }
   .lrn-tabs button.on { background: var(--accent, #f5c518); color: #000; font-weight: 600; }
@@ -754,6 +759,17 @@
     <div id="lrn-body"></div>
   </div>
 
+  <!-- SCREEN: JOBS DONE -->
+  <div class="screen" id="screen-jobs">
+    <div class="topbar" style="margin-right:48px">
+      <button class="btn-outline" onclick="jobsMachine=null;goHome()">&larr; Back</button>
+      <span class="page-title" style="flex:1">Jobs Done</span>
+    </div>
+    <div class="alert" id="alert-jobs" style="white-space:pre-line"></div>
+    <div id="jobs-body"></div>
+    <input type="file" id="jobs-cam" accept="image/*" capture="environment" style="display:none" onchange="jobsPhotoChosen(this)">
+  </div>
+
   <!-- SCREEN: SALES BOARD -->
   <div class="screen" id="screen-sboard">
     <div class="topbar" style="margin-right:48px">
@@ -958,7 +974,8 @@ const MODULE_META = {
   "Estimates": { icon: "&#129534;", desc: "Approve the refurb estimate from the inspection" },
   "Item Matching": { icon: "&#128279;", desc: "Match each Zoho part to the problem and solution it was used for" },
   "Solution Review": { icon: "&#9989;", desc: "Admin: check new solutions and save them to the Master" },
-  "Master Learning": { icon: "&#128202;", desc: "Admin: Master changes suggested from real parts and hours" }
+  "Master Learning": { icon: "&#128202;", desc: "Admin: Master changes suggested from real parts and hours" },
+  "Jobs Done": { icon: "&#128736;", desc: "Close each problem when fixed, with an after photo" }
 };
 
 // ============================================================
@@ -1142,6 +1159,7 @@ const SCREEN_REFRESH_FUNCTIONS = {
   "screen-im": () => openItemMatching(true),
   "screen-sr": () => openSolutionReview(),
   "screen-lrn": () => openLearning(false),
+  "screen-jobs": () => openJobs(true),
   "screen-est": () => openEstimate(estMachine),
   "screen-insp": () => openInspection(inspMachine)
 };
@@ -1540,6 +1558,11 @@ async function openModule(mod) {
     wbSwitchView("bays");
     showScreen("screen-wboard");
     await openWorkshopBoard(false);
+  } else if (mod === "Jobs Done") {
+    hideAlert(document.getElementById("alert-jobs"));
+    jobsMachine = null;
+    showScreen("screen-jobs");
+    await openJobs(false);
   } else if (mod === "Master Learning") {
     hideAlert(document.getElementById("alert-lrn"));
     showScreen("screen-lrn");
@@ -5843,6 +5866,180 @@ async function lrnDecide(id, decision) {
     lrnPack = data; renderLearning(); showToast(decision === "accept" ? "Saved in the Master." : "Rejected."); loadNotifications(true);
   } catch (e) { showAlert(document.getElementById("alert-lrn"), "error", "No connection."); }
   finally { hideBusyOverlay(); }
+}
+
+
+// ============================================================
+// JOBS DONE (Phase C5) - close each inspection problem with an AFTER photo.
+// Works offline: photos and choices wait on the phone and upload by themselves.
+// ============================================================
+let jobsPack = null, jobsMachine = null, jobsUploading = false, jobsPhotoCtx = null;
+function jobsQKey() { return "jobs_q_" + (currentUser || ""); }
+function jobsQ() { try { return JSON.parse(localStorage.getItem(jobsQKey()) || "[]"); } catch (e) { return []; } }
+function jobsSaveQ(q) { try { localStorage.setItem(jobsQKey(), JSON.stringify(q)); } catch (e) { showToast("Phone storage full - upload now."); } }
+function jobsDb() {
+  return new Promise((res, rej) => {
+    const r = indexedDB.open("wwa_after", 1);
+    r.onupgradeneeded = () => r.result.createObjectStore("photos", { keyPath: "clientId" });
+    r.onsuccess = () => res(r.result); r.onerror = () => rej(r.error);
+  });
+}
+async function jobsDbOp(mode, fn) {
+  const db = await jobsDb();
+  return new Promise((res, rej) => {
+    const tx = db.transaction("photos", mode);
+    const out = fn(tx.objectStore("photos"));
+    tx.oncomplete = () => res(out && out.result !== undefined ? out.result : out);
+    tx.onerror = () => rej(tx.error);
+  });
+}
+async function jobsPhotosWaiting() { try { return (await jobsDbOp("readonly", s => s.getAll())) || []; } catch (e) { return []; } }
+let jobsLocalPhotos = [];
+
+async function openJobs(force) {
+  const al = document.getElementById("alert-jobs");
+  const c = pcacheLoad("jobs_pack_" + currentUser);
+  if (c && c.v && !jobsPack) jobsPack = c.v;
+  jobsLocalPhotos = await jobsPhotosWaiting();
+  if (jobsPack) jobsRender(); else document.getElementById("jobs-body").innerHTML = '<div class="notif-empty">Loading...</div>';
+  try {
+    const data = await callApi("getJobsPack", {});
+    if (!data.success) { showAlert(al, "error", data.error || "Could not load."); return; }
+    jobsPack = data; pcacheSave("jobs_pack_" + currentUser, data); hideAlert(al); jobsRender();
+    jobsUpload(true);
+  } catch (e) { if (!jobsPack) showAlert(al, "error", "No connection."); else showAlert(al, "info", "Offline - showing the last list. Your work is kept on this phone."); }
+}
+
+// jobs of a machine with the phone's waiting changes applied
+function jobsLocal(m) {
+  const q = jobsQ().filter(a => a.machine === m.machineNumber);
+  return m.jobs.map(j => {
+    const a = q.filter(x => x.jobId === j.id).pop();
+    const lp = jobsLocalPhotos.filter(p => p.machine === m.machineNumber && p.issueId === j.issue).length;
+    return Object.assign({}, j, a ? { status: a.status, reason: a.reason || "", waiting: true } : {}, { afterAll: j.after + lp, afterWaiting: lp });
+  });
+}
+
+function jobsRender() {
+  if (jobsMachine) return jobsRenderMachine();
+  const p = jobsPack;
+  const waiting = jobsQ().length + jobsLocalPhotos.length;
+  let h = (waiting ? '<div class="wb-warn">' + waiting + ' change(s)/photo(s) waiting to upload. <a href="#" onclick="jobsUpload(false);return false">Upload now</a></div>' : '') +
+    '<div class="wb-muted">Mark each problem Done when it is fixed. Problems that had a before photo need an AFTER photo. PDI is blocked until all jobs are closed.</div>';
+  if (!p.machines.length) h += '<div class="notif-empty">No machine in the workshop.</div>';
+  p.machines.forEach(m => {
+    const js = jobsLocal(m);
+    const open = js.filter(j => j.status === "Open").length, done = js.filter(j => j.status !== "Open").length;
+    h += '<div class="wb-inv" style="cursor:pointer" onclick="jobsOpenMachine(\'' + escHtml(m.machineNumber) + '\')"><div><b>' + escHtml(m.machineNumber) + '</b> <span class="wb-muted">' + escHtml(m.model || "") +
+      (m.bay ? ' · ' + escHtml(m.bay) : '') + '</span><div class="wb-muted">' + (m.inspected ? '<span class="' + (open ? '' : 'im-ok') + '">' + done + '/' + js.length + ' closed</span>' + (open ? ' · ' + open + ' open' : ' ✔') : 'not inspected yet') +
+      (m.pdiDone ? ' · PDI done' : '') + '</div><div class="jobs-bar"><div style="width:' + (js.length ? Math.round(done * 100 / js.length) : 0) + '%"></div></div></div><div class="wb-muted">&rsaquo;</div></div>';
+  });
+  document.getElementById("jobs-body").innerHTML = h;
+}
+
+function jobsOpenMachine(mn) { jobsMachine = mn; jobsRender(); }
+
+function jobsRenderMachine() {
+  const m = jobsPack.machines.find(x => x.machineNumber === jobsMachine);
+  if (!m) { jobsMachine = null; return jobsRender(); }
+  const js = jobsLocal(m);
+  const open = js.filter(j => j.status === "Open").length;
+  let h = '<button class="btn btn-outline wb-small" onclick="jobsMachine=null;jobsRender()">← All machines</button>' +
+    '<h3 style="margin:8px 0 0">' + escHtml(m.machineNumber) + ' <span class="wb-muted">' + escHtml(m.model || "") + (m.bay ? ' · ' + escHtml(m.bay) : '') + '</span></h3>' +
+    '<div class="wb-muted">' + (js.length - open) + ' of ' + js.length + ' closed' + (open ? '' : ' — ready for PDI') + '</div>';
+  if (!m.inspected) h += '<div class="notif-empty">This machine has no inspection yet, so there are no jobs.</div>';
+  let sec = "";
+  js.sort((a, b) => (a.status === "Open" ? 0 : 1) - (b.status === "Open" ? 0 : 1) || (a.section < b.section ? -1 : a.section > b.section ? 1 : 0)).forEach(j => {
+    const head = (j.status === "Open" ? "Open" : "Closed") + " · " + j.section;
+    if (head !== sec) { h += '<div class="wb-section">' + escHtml(head) + '</div>'; sec = head; }
+    h += '<div class="card jobs-card ' + (j.status === "Open" ? "" : "closed") + '"><div><b>' + escHtml(j.problem) + '</b> <span class="wb-muted">' + escHtml(j.prio) + (j.foundLater ? ' · found later' : '') + '</span></div>' +
+      '<div class="wb-muted">→ ' + escHtml(j.job || "(no solution)") + '</div>' +
+      '<div class="wb-muted">' + (j.needsPhoto ? '📷 before ' + j.before + ' · after ' + j.afterAll + (j.afterWaiting ? ' (' + j.afterWaiting + ' waiting)' : '') : 'no before photo - after photo optional') + '</div>';
+    if (j.status === "Done") h += '<div class="im-ok">✔ Done' + (j.by ? ' by ' + escHtml(j.by) : '') + (j.waiting ? ' · waiting to upload' : '') + '</div>';
+    if (j.status === "Skipped") h += '<div class="wb-warn">Skipped: ' + escHtml(j.reason) + (j.waiting ? ' · waiting to upload' : '') + '</div>';
+    if (jobsPack.canClose) {
+      if (j.status === "Open") {
+        h += '<div class="sr-row"><div><button class="btn btn-success" onclick="jobsDone(\'' + j.id + '\')">' + (j.needsPhoto && !j.afterAll ? '📷 Photo + Done' : '✔ Done') + '</button></div>' +
+          '<div><button class="btn btn-outline" onclick="jobsSkip(\'' + j.id + '\')">Skip…</button></div></div>';
+        if (!j.needsPhoto || j.afterAll) h += '<a href="#" class="wb-muted" onclick="jobsPhoto(\'' + j.id + '\', false);return false">+ add an after photo</a>';
+      } else {
+        h += '<a href="#" class="wb-muted" onclick="jobsReopen(\'' + j.id + '\');return false">reopen</a>';
+      }
+    }
+    h += '</div>';
+  });
+  document.getElementById("jobs-body").innerHTML = h;
+}
+
+function jobsFind(id) {
+  const m = jobsPack.machines.find(x => x.machineNumber === jobsMachine);
+  return { m: m, j: jobsLocal(m).find(x => x.id === id) };
+}
+function jobsQueue(jobId, status, reason) {
+  const q = jobsQ().filter(a => !(a.machine === jobsMachine && a.jobId === jobId));
+  q.push({ clientId: wbNewId(), machine: jobsMachine, jobId: jobId, status: status, reason: reason || "" });
+  jobsSaveQ(q); jobsRender(); jobsUpload(true);
+}
+function jobsDone(id) {
+  const f = jobsFind(id);
+  if (f.j.needsPhoto && !f.j.afterAll) return jobsPhoto(id, true);
+  jobsQueue(id, "Done");
+}
+function jobsSkip(id) {
+  const r = prompt("Why is this job skipped? (e.g. not needed, sell as is, part not available)");
+  if (!r || r.trim().length < 3) return;
+  jobsQueue(id, "Skipped", r.trim());
+}
+function jobsReopen(id) { if (confirm("Reopen this job?")) jobsQueue(id, "Open"); }
+
+function jobsPhoto(id, thenDone) {
+  jobsPhotoCtx = { id: id, done: thenDone };
+  const inp = document.getElementById("jobs-cam"); inp.value = ""; inp.click();
+}
+async function jobsPhotoChosen(inp) {
+  const file = inp.files && inp.files[0];
+  if (!file || !jobsPhotoCtx) return;
+  const ctx = jobsPhotoCtx, f = jobsFind(ctx.id);
+  try {
+    const base64 = await inspCompress(file);
+    await jobsDbOp("readwrite", s => s.put({ clientId: wbNewId(), machine: jobsMachine, issueId: f.j.issue, jobId: f.j.id, n: f.j.afterAll + 1, takenAt: Date.now(), base64: base64 }));
+    jobsLocalPhotos = await jobsPhotosWaiting();
+    showToast("After photo saved on the phone.");
+    if (ctx.done) jobsQueue(ctx.id, "Done"); else { jobsRender(); jobsUpload(true); }
+  } catch (e) { showToast("Could not read the photo: " + e.message); }
+}
+
+// photos first (a Done job needs its photo on the server), then the Done / Skip list in one go
+async function jobsUpload(quiet) {
+  if (jobsUploading) return;
+  jobsUploading = true;
+  const al = document.getElementById("alert-jobs");
+  try {
+    for (const p of await jobsPhotosWaiting()) {
+      const data = await callApi("uploadAfterPhoto", p);
+      if (!data.success) { if (!quiet) showAlert(al, "error", "Photo not uploaded: " + (data.error || "")); break; }
+      await jobsDbOp("readwrite", s => s.delete(p.clientId));
+      const m = jobsPack.machines.find(x => x.machineNumber === p.machine);
+      const j = m && m.jobs.find(x => x.issue === p.issueId);
+      if (j) j.after++;
+    }
+    jobsLocalPhotos = await jobsPhotosWaiting();
+    const q = jobsQ();
+    if (q.length) {
+      const data = await callApi("syncJobs", { actions: q });
+      if (data.success) {
+        const ok = {}; const errs = [];
+        (data.results || []).forEach(r => { if (r.ok) ok[r.clientId] = true; else if (r.error) errs.push(r.error); });
+        jobsSaveQ(jobsQ().filter(a => !ok[a.clientId] && !(data.results || []).some(r => r.clientId === a.clientId && !r.ok)));
+        jobsPack = data; pcacheSave("jobs_pack_" + currentUser, data);
+        if (errs.length) showAlert(al, "error", errs.join("\n")); else if (!quiet) showToast("Uploaded.");
+      } else if (!quiet) showAlert(al, "error", data.error || "Upload failed.");
+    } else if (!quiet) showToast("Nothing waiting.");
+  } catch (e) { if (!quiet) showAlert(al, "info", "No connection - kept on this phone."); }
+  finally {
+    jobsUploading = false;
+    if (document.getElementById("screen-jobs").classList.contains("active")) jobsRender();
+  }
 }
 
 
