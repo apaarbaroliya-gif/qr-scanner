@@ -238,6 +238,17 @@
   .jobs-bar { height: 5px; background: var(--border); border-radius: 3px; margin-top: 5px; overflow: hidden; }
   .jobs-bar div { height: 100%; background: #4ade80; }
   .lrn-tabs { display:flex; gap: 6px; margin: 10px 0; }
+  .insp-stop { display:flex; justify-content: space-between; align-items: center; gap: 8px; }
+  .insp-stop .btn { width: auto !important; margin: 0 !important; font-size: 12px; padding: 6px 10px !important; }
+  .insp-more { display:block; margin: 8px 0; color: var(--accent, #f5c518); font-size: 13px; }
+  .rw-draft { display:flex; gap: 10px; align-items:center; padding: 8px 0; border-bottom: 1px solid var(--border); font-size: 14px; }
+  .rw-draft img { width: 56px; height: 56px; object-fit: cover; border-radius: 8px; flex: none; }
+  .rw-draft a { color: var(--muted); font-size: 18px; padding: 4px 8px; }
+  .rw-probs div { margin: 2px 0; }
+  .rw-probs a, .rw-draft .im-ok { font-size: 12px; }
+  .rw-probs a { color: var(--accent, #f5c518); }
+  .rw-photo-ov { position: fixed; inset: 0; background: rgba(0,0,0,.92); z-index: 9999; display:none; flex-direction: column; align-items:center; justify-content:center; gap: 10px; }
+  .rw-photo-ov img { max-width: 96vw; max-height: 85vh; border-radius: 10px; }
   .insp-cfg { padding: 10px 12px; margin: 10px 0; }
   .cfg-seg { flex-wrap: wrap; }
   .cfg-seg button { font-size: 12px; padding: 7px 8px; }
@@ -4539,7 +4550,7 @@ function renderWorkshopBoard() {
         escHtml(r.model || "") + ' \u00B7 ' + escHtml(r.salesStage || r.stageWhenRaised) + '</span></div>' +
         '<div class="wb-rw-type">' + escHtml(r.type) + ' \u00B7 ' + escHtml(r.status) +
         (r.dueAt ? ' \u00B7 due ' + new Date(r.dueAt).toLocaleString("en-IN", { day: "2-digit", month: "short", hour: "2-digit", minute: "2-digit" }) + (late ? " (late)" : "") : "") + '</div>' +
-        '<div>' + escHtml(r.request) + '</div><div class="wb-muted">by ' + escHtml(r.raisedBy) + '</div>' +
+        '<div>' + rwProblemsHtml(r) + '</div><div class="wb-muted">by ' + escHtml(r.raisedBy) + '</div>' +
         (v.perms.rework && r.status === "Open" ? '<button class="btn btn-outline wb-small" style="margin-top:8px !important" onclick="wbOpenReworkStart(\'' + escHtml(r.machine) + '\')">Start rework</button>' : '') +
         '</div>';
     });
@@ -4795,7 +4806,7 @@ function wbOpenReworkStart(mn) {
   wbSheetCtx = { machine: mn };
   const r = (v.rework || []).filter(x => x.machine === mn)[0] || {};
   document.getElementById("wb-sheet-body").innerHTML = '<h3>Start rework ' + escHtml(mn) + '</h3>' +
-    '<div class="wb-muted">' + escHtml(r.type || "") + ': ' + escHtml(r.request || "") + '</div>' +
+    '<div class="wb-muted">' + escHtml(r.type || "") + ':</div>' + rwProblemsHtml(r) +
     (inWs ? '<div class="wb-muted" style="margin-top:8px">Already in ' + escHtml(inWs.bay || "the workshop") + '.</div>'
           : '<label>Bring into</label><select id="wb-rw-bay">' + wbFreeBayOptions(v, mn, r.type === "Urgent after-sale" ? "FIELD" : "") + '</select>' +
             '<div class="wb-muted">Choose FIELD if the work is done at the customer site.</div>') +
@@ -4862,7 +4873,8 @@ function sbLocalView() {
     if (a.type === "BOOKING_CANCELLED") { x.salesStage = "RFS"; x.bookedAt = null; x.doReceived = null; }
     if (a.type === "DO_RECEIVED") { x.doReceived = now; x.rework.forEach(r => { if (r.status === "Waiting for DO") r.status = "Open"; }); }
     if (a.type === "SOLD") { x.salesStage = "Sold"; x.soldAt = now; }
-    if (a.type === "REWORK_RAISE") x.rework.push({ type: "(not uploaded)", request: a.text, status: "Not uploaded", raisedAt: now });
+    if (a.type === "REWORK_RAISE") x.rework.push({ type: "(not uploaded)", request: a.text || (a.problems || []).map((p, i) => (i + 1) + ") " + p.text).join("; "),
+      problems: a.problems ? JSON.stringify(a.problems) : "", status: "Not uploaded", raisedAt: now });
   });
   v.pending = pending;
   return v;
@@ -4917,16 +4929,21 @@ function sbOpenMachine(mn) {
     const rule = (v.reworkRules || {})[x.salesStage] || {};
     const when = x.salesStage === "Booked" ? (x.doReceived ? "done within " + rule.days + " day(s)" : "starts after DO, then " + rule.days + " day(s)") : "done within " + rule.days + " day(s)";
     h += '<label>Raise rework</label><div class="wb-muted">' + escHtml(rule.type || "") + ' · ' + when + '</div>' +
-      '<textarea id="sb-rw-text" rows="3" maxlength="500" placeholder="What needs to be done?" style="width:100%;margin-top:8px;padding:10px;border-radius:10px;border:1px solid var(--border);background:var(--bg);color:var(--text);font-size:14px"></textarea>' +
-      '<button class="btn btn-danger" onclick="sbRaiseRework()">Send to Workshop Manager</button>';
+      '<div class="wb-muted">Add the problems one at a time, each with one photo. Then send them together.</div>' +
+      '<div id="sb-rw-list"></div>' +
+      '<input type="text" id="sb-rw-text" maxlength="300" placeholder="Problem, e.g. Loader bucket corner plate broken" style="margin-top:8px">' +
+      '<button class="btn btn-outline" onclick="sbRwAddPhoto()">\uD83D\uDCF7 Take photo + add problem</button>' +
+      '<input type="file" id="sb-rw-cam" accept="image/*" capture="environment" style="display:none" onchange="sbRwPhotoChosen(this)">' +
+      '<div id="sb-rw-submit"></div>';
   }
   if (x.rework.length) {
-    h += '<div class="wb-section">Rework</div>' + x.rework.map(r => '<div class="wb-muted" style="margin-bottom:6px">• <b>' + escHtml(r.status) + '</b> · ' + escHtml(r.type) + ': ' + escHtml(r.request) +
-      (r.doneNote ? '<br>→ ' + escHtml(r.doneNote) : '') + '</div>').join("");
+    h += '<div class="wb-section">Rework</div>' + x.rework.map(r => '<div class="wb-muted" style="margin-bottom:6px">• <b>' + escHtml(r.status) + '</b> · ' + escHtml(r.type) + ': ' +
+      rwProblemsHtml(r) + (r.doneNote ? '<br>→ ' + escHtml(r.doneNote) : '') + '</div>').join("");
   }
   h += '<div class="alert" id="alert-wb-sheet"></div><button class="btn btn-outline" onclick="wbCloseSheet()">Close</button>';
   document.getElementById("wb-sheet-body").innerHTML = h;
   document.getElementById("wb-sheet").classList.add("show");
+  if (p.raiseRework) sbRwRender();
 }
 function sbDo(type) {
   const msg = { BOOKED: "Mark as Booked?", BOOKING_CANCELLED: "Booking cancelled - put back to RFS?", SOLD: "Mark as Sold? It disappears from this list after 3 days.", DO_RECEIVED: "DO received?" }[type];
@@ -4934,12 +4951,90 @@ function sbDo(type) {
   wbQueueAction({ type: type, machine: wbSheetCtx.machine });
   wbCloseSheet();
 }
-function sbRaiseRework() {
-  const t = document.getElementById("sb-rw-text").value.trim();
-  if (t.length < 5) { showAlert(document.getElementById("alert-wb-sheet"), "error", "Describe the work needed."); return; }
-  wbQueueAction({ type: "REWORK_RAISE", machine: wbSheetCtx.machine, text: t });
-  wbCloseSheet();
-  showToast("Rework request saved - it goes to the Workshop Manager.");
+// ---------- rework from the Sales Board: problems one by one, one photo each ----------
+// Drafts (text + photo) wait on the phone (IndexedDB) until "Send to Workshop Manager".
+function rwDb() {
+  return new Promise((res, rej) => {
+    const r = indexedDB.open("wwa_rework", 1);
+    r.onupgradeneeded = () => r.result.createObjectStore("drafts", { keyPath: "clientId" });
+    r.onsuccess = () => res(r.result); r.onerror = () => rej(r.error);
+  });
+}
+async function rwDbOp(mode, fn) {
+  const db = await rwDb();
+  return new Promise((res, rej) => {
+    const tx = db.transaction("drafts", mode);
+    const out = fn(tx.objectStore("drafts"));
+    tx.oncomplete = () => res(out && out.result !== undefined ? out.result : out);
+    tx.onerror = () => rej(tx.error);
+  });
+}
+async function rwDrafts(mn) { try { return ((await rwDbOp("readonly", s => s.getAll())) || []).filter(d => d.machine === mn).sort((a, b) => a.at - b.at); } catch (e) { return []; } }
+
+async function sbRwRender() {
+  const mn = wbSheetCtx && wbSheetCtx.machine;
+  const el = document.getElementById("sb-rw-list"); if (!el || !mn) return;
+  const ds = await rwDrafts(mn);
+  el.innerHTML = ds.map((d, i) => '<div class="rw-draft"><img src="data:image/jpeg;base64,' + d.base64 + '"><div style="flex:1"><b>' + (i + 1) + '.</b> ' + escHtml(d.text) +
+    (d.fileId ? ' <span class="im-ok">\u2714 photo uploaded</span>' : '') + '</div><a href="#" onclick="sbRwRemove(\'' + d.clientId + '\');return false">\u2716</a></div>').join("");
+  document.getElementById("sb-rw-submit").innerHTML = ds.length ? '<button class="btn btn-danger" onclick="sbRwSubmit()">Send ' + ds.length + ' problem(s) to Workshop Manager</button>' : '';
+}
+function sbRwAddPhoto() {
+  const t = (document.getElementById("sb-rw-text").value || "").trim();
+  if (t.length < 3) { showAlert(document.getElementById("alert-wb-sheet"), "error", "First write the problem, then take its photo."); document.getElementById("sb-rw-text").focus(); return; }
+  hideAlert(document.getElementById("alert-wb-sheet"));
+  const inp = document.getElementById("sb-rw-cam"); inp.value = ""; inp.click();
+}
+async function sbRwPhotoChosen(inp) {
+  const file = inp.files && inp.files[0];
+  const mn = wbSheetCtx && wbSheetCtx.machine;
+  if (!file || !mn) return;
+  const t = (document.getElementById("sb-rw-text").value || "").trim();
+  try {
+    const base64 = await inspCompress(file);
+    await rwDbOp("readwrite", s => s.put({ clientId: wbNewId(), machine: mn, text: t, base64: base64, at: Date.now() }));
+    document.getElementById("sb-rw-text").value = "";
+    sbRwRender();
+  } catch (e) { showAlert(document.getElementById("alert-wb-sheet"), "error", "Could not read the photo: " + e.message); }
+}
+async function sbRwRemove(cid) { await rwDbOp("readwrite", s => s.delete(cid)); sbRwRender(); }
+async function sbRwSubmit() {
+  const mn = wbSheetCtx.machine;
+  const ds = await rwDrafts(mn);
+  if (!ds.length) return;
+  if (!confirm("Send " + ds.length + " problem(s) for " + mn + " to the Workshop Manager?")) return;
+  const al = document.getElementById("alert-wb-sheet");
+  showBusyOverlay();
+  try {
+    for (let i = 0; i < ds.length; i++) {
+      const d = ds[i];
+      if (d.fileId) continue;
+      const r = await callApi("uploadReworkPhoto", { machine: mn, n: i + 1, base64: d.base64, clientId: d.clientId });
+      if (!r.success) { showAlert(al, "error", "Photo " + (i + 1) + " not uploaded: " + (r.error || "")); return; }
+      d.fileId = r.fileId; d.fileName = r.fileName;
+      await rwDbOp("readwrite", s => s.put(d));
+    }
+    wbQueueAction({ type: "REWORK_RAISE", machine: mn, problems: ds.map(d => ({ text: d.text, fileId: d.fileId, fileName: d.fileName })) });
+    await rwDbOp("readwrite", s => { ds.forEach(d => s.delete(d.clientId)); return null; });
+    wbCloseSheet();
+    showToast("Sent " + ds.length + " problem(s) to the Workshop Manager.");
+  } catch (e) { showAlert(al, "error", "No connection - the problems and photos are kept on this phone. Try again."); }
+  finally { hideBusyOverlay(); }
+}
+// problems of a rework request (each with a photo the Workshop Manager can open)
+function rwProblemsHtml(r) {
+  let ps = [];
+  try { ps = JSON.parse(r.problems || "[]"); } catch (e) {}
+  if (!ps.length) return escHtml(r.request || "");
+  return '<div class="rw-probs">' + ps.map((p, i) => '<div>' + (i + 1) + '. ' + escHtml(p.text) + (p.fileId ? ' <a href="#" onclick="rwShowPhoto(\'' + escAttr(p.fileId) + '\');return false">\uD83D\uDCF7 photo</a>' : '') + '</div>').join("") + '</div>';
+}
+async function rwShowPhoto(fileId) {
+  const ov = document.getElementById("rw-photo-ov") || (() => { const d = document.createElement("div"); d.id = "rw-photo-ov"; d.className = "rw-photo-ov"; d.onclick = () => d.style.display = "none"; document.body.appendChild(d); return d; })();
+  ov.innerHTML = '<div class="notif-empty" style="color:#fff">Loading photo...</div>'; ov.style.display = "flex";
+  try {
+    const r = await callApi("getReworkPhoto", { fileId: fileId });
+    ov.innerHTML = r.success ? '<img src="' + r.dataUrl + '"><div class="wb-muted" style="color:#fff">tap to close</div>' : '<div style="color:#fff">' + escHtml(r.error || "Not found") + '</div>';
+  } catch (e) { ov.innerHTML = '<div style="color:#fff">No connection.</div>'; }
 }
 
 function wbDoBringIn() {
@@ -5128,7 +5223,17 @@ function inspLocal() {
   return { st: st, groups: groups, findings: findings, drive: drive, trans: trans, pending: pending, cfg: cfg, cfgPre: cfgPre, submitted: st.inspection && st.inspection.status === "Submitted" };
 }
 
-function inspApplies(p, drive, trans) {
+// "Steering Motor=Yes" / "Loader Type=6 in 1|Normal": hidden when the machine's configuration says otherwise
+function inspCfgOk(p, cfg) {
+  if (!p.cfg || !cfg) return true;
+  return String(p.cfg).split(";").every(rule => {
+    const m = rule.split("="); if (m.length < 2) return true;
+    const v = cfg[m[0].trim()]; if (!v) return true;
+    return m[1].split("|").map(x => x.trim().toLowerCase()).indexOf(String(v).toLowerCase()) !== -1;
+  });
+}
+function inspApplies(p, drive, trans, cfg) {
+  if (!inspCfgOk(p, cfg)) return false;
   if (p.drive && p.drive !== "All" && drive && p.drive.toUpperCase() !== drive.toUpperCase()) return false;
   if (p.trans && p.trans !== "All" && p.trans.toUpperCase() !== (trans || "Manual").toUpperCase()) return false;
   return true;
@@ -5140,7 +5245,7 @@ async function renderInspection() {
   const m = inspMachineInfo();
   const waitingPhotos = (await inspPhotosWaiting()).filter(p => p.machine === inspMachine);
   const photoCount = (kind, key) => L.st.photos.filter(p => p.kind === kind && p.key === key).length + waitingPhotos.filter(p => p.kind === (kind === "Walk-around" ? "walk" : "finding") && p.key === key).length;
-  const pts = (inspPack.points || []).filter(p => inspApplies(p, L.drive, L.trans));
+  const pts = (inspPack.points || []).filter(p => inspApplies(p, L.drive, L.trans, L.cfg));
   const groups = [];
   pts.forEach(p => { if (groups.indexOf(p.group) === -1) groups.push(p.group); });
   const done = groups.filter(g => L.groups[g]).length;
@@ -5165,19 +5270,42 @@ async function renderInspection() {
     return '<button class="insp-shot ' + (n ? "ok" : "") + '"' + lock + ' onclick="inspTakePhoto(\'walk\',\'' + escHtml(s) + '\')">' + (n ? "✔ " : "📷 ") + escHtml(s) + '</button>';
   }).join("") + '</div>';
 
-  let lastSection = "";
-  groups.forEach(g => {
+  // walk route: stops in order; a stop with nothing left moves down; done groups go below the open ones
+  const route = (inspPack.route || []).map(s => ({ stop: s.stop, groups: s.groups.filter(g => groups.indexOf(g) !== -1) })).filter(s => s.groups.length);
+  const inRoute = {}; route.forEach(s => s.groups.forEach(g => inRoute[g] = true));
+  const rest = groups.filter(g => !inRoute[g]);
+  if (rest.length) route.push({ stop: "Other checks", groups: rest });
+  const stopOpen = route.filter(s => s.groups.some(g => !L.groups[g]));
+  const stopDone = route.filter(s => !s.groups.some(g => !L.groups[g]));
+  const groupHtml = g => {
     const gp = pts.filter(p => p.group === g);
-    const sec = gp[0].section;
-    if (sec !== lastSection) { h += '<div class="wb-section">' + escHtml(sec) + '</div>'; lastSection = sec; }
     const a = L.groups[g];
     const needPhotos = L.findings.filter(f => f.group === g).filter(f => { const p = gp.filter(x => x.id === f.issueId)[0]; return p && inspPhotoNeeded(p) && photoCount("Problem", f.issueId) === 0; }).length;
     const cls = !a ? "" : a.result === "All OK" ? "green" : "red";
     const label = !a ? '○ Not checked' : a.result === "All OK" ? '✔ All OK' : a.result === "N/A" ? 'N/A' : '⚠ ' + a.problems + ' problem(s)';
-    h += '<div class="insp-group ' + cls + '" onclick="inspOpenGroup(\'' + escHtml(g).replace(/'/g, "\\'") + '\')"><div><b>' + escHtml(g) + '</b><div class="wb-muted">' + gp.length + ' points' +
+    return '<div class="insp-group ' + cls + '" onclick="inspOpenGroup(\'' + escHtml(g).replace(/'/g, "\\'") + '\')"><div><b>' + escHtml(g) + '</b><div class="wb-muted">' + gp.length + ' points' +
       (a && a.by && a.by !== currentUser ? ' · by ' + escHtml(a.by) : '') + (L.pending[g] ? ' · ⏳' : '') + '</div>' +
       (needPhotos ? '<div class="wb-cant">📷 ' + needPhotos + ' photo(s) needed</div>' : '') + '</div><div class="insp-glabel">' + label + '</div></div>';
+  };
+  if (inspPack.routeLearned) h += '<div class="wb-muted" style="margin-top:8px">Order learned from ' + inspPack.routeFrom + ' inspections.</div>';
+  stopOpen.forEach(s => {
+    const si = route.indexOf(s);
+    const open = s.groups.filter(g => !L.groups[g]), done = s.groups.filter(g => L.groups[g]);
+    h += '<div class="wb-section insp-stop"><span>' + escHtml(s.stop) + ' <span class="wb-muted">' + done.length + '/' + s.groups.length + '</span></span>' +
+      (!L.submitted ? '<button class="btn btn-outline wb-small" onclick="inspStopOK(' + si + ')">\u2714 All OK here</button>' : '') + '</div>';
+    open.forEach(g => { h += groupHtml(g); });
+    done.forEach(g => { h += groupHtml(g); });
   });
+  if (stopDone.length) {
+    h += '<div class="wb-section">\u2714 Done stops (' + stopDone.length + ')</div>';
+    stopDone.forEach(s => {
+      const si = route.indexOf(s);
+      const probs = s.groups.reduce((a, g) => a + (L.groups[g].problems || 0), 0);
+      h += '<div class="insp-group ' + (probs ? 'red' : 'green') + '" onclick="inspToggleStop(' + si + ')"><div><b>' + escHtml(s.stop) + '</b><div class="wb-muted">' + s.groups.length + ' groups \u00B7 ' + probs + ' problem(s)</div></div><div class="insp-glabel">' + (inspStopShow[si] ? '\u25B2' : '\u25BC') + '</div></div>';
+      if (inspStopShow[si]) s.groups.forEach(g => { h += groupHtml(g); });
+    });
+  }
+  inspRouteCache = route;
   if (!L.submitted && inspPack.canSubmit) h += '<div class="alert" id="alert-insp-submit" style="white-space:pre-line"></div><button class="btn btn-primary" onclick="inspSubmit()">Submit inspection</button>';
   document.getElementById("insp-body").innerHTML = h;
   inspRenderUploadBtn();
@@ -5219,17 +5347,30 @@ function inspSetType(field, val) {
 async function inspOpenGroup(g) {
   const L = inspLocal();
   if (!L.drive || !L.trans) { showToast("Choose drive and transmission first."); return; }
-  const pts = inspPack.points.filter(p => p.group === g && inspApplies(p, L.drive, L.trans));
+  const allPts = inspPack.points.filter(p => p.group === g && inspApplies(p, L.drive, L.trans));
+  const pts = allPts.filter(p => inspCfgOk(p, L.cfg));
+  const hiddenCfg = allPts.length - pts.length;
+  const fq = inspPack.freq || {};
+  pts.sort((a, b) => (fq[b.id] || 0) - (fq[a.id] || 0));        // most found first
   const found = {};
   L.findings.filter(f => f.group === g).forEach(f => found[f.issueId] = f);
   inspGroupCtx = { group: g, openedAt: Date.now() };
   const waitingPhotos = (await inspPhotosWaiting()).filter(p => p.machine === inspMachine);
   const cnt = id => L.st.photos.filter(p => p.kind === "Problem" && p.key === id).length + waitingPhotos.filter(p => p.kind === "finding" && p.key === id).length;
   const lock = L.submitted ? " disabled" : "";
-  let h = '<h3>' + escHtml(g) + '</h3><div class="wb-muted">Tick every problem you find. Nothing wrong? Tap All OK.</div>';
-  pts.forEach(p => {
+  let h = '<h3>' + escHtml(g) + '</h3><div class="wb-muted">Tick every problem you find. Nothing wrong? Tap All OK.' +
+    (hiddenCfg ? ' ' + hiddenCfg + ' point(s) hidden - not on this machine\'s configuration.' : '') + '</div>';
+  const fold = inspPack.foldRare && !L.submitted;
+  let rareOpen = false;
+  pts.forEach((p, i) => {
     const f = found[p.id];
     const need = inspPhotoNeeded(p);
+    const rare = fold && !(fq[p.id] > 0) && !f;
+    if (rare && !rareOpen) {
+      const nr = pts.filter(x => !(fq[x.id] > 0) && !found[x.id]).length;
+      h += '<a href="#" class="insp-more" onclick="this.nextElementSibling.style.display=\'block\';this.style.display=\'none\';return false">+ ' + nr + ' more problem(s) - never found in the last ' + inspPack.freqInspections + ' inspections</a><div style="display:none">';
+      rareOpen = true;
+    }
     h += '<div class="insp-pt"><label class="wb-check" style="margin:0 !important"><input type="checkbox" class="insp-cb" data-id="' + p.id + '"' + (f ? " checked" : "") + lock +
       ' onchange="this.closest(\'.insp-pt\').querySelector(\'.insp-extra\').style.display=this.checked?\'block\':\'none\'"> <span>' + escHtml(p.problem) +
       ' <span class="wb-muted">' + escHtml(p.prio) + (p.value ? ' · ~Rs ' + p.value.toLocaleString("en-IN") : '') + '</span></span></label>' +
@@ -5237,10 +5378,28 @@ async function inspOpenGroup(g) {
       '<button class="btn btn-outline wb-small" style="margin-top:6px !important"' + lock + ' onclick="inspTakePhoto(\'finding\',\'' + p.id + '\')">📷 Photo (' + cnt(p.id) + '/' + inspPack.maxPhotos + ')' +
       (need ? ' · required' : '') + '</button></div></div>';
   });
+  if (rareOpen) h += '</div>';
   if (!L.submitted) h += '<div class="alert" id="alert-wb-sheet"></div><div class="wb-seg"><button onclick="inspSaveGroup(\'OK\')">✔ All OK</button><button class="on" onclick="inspSaveGroup(\'Problems\')">Save problems</button></div>';
   h += '<button class="btn btn-outline" onclick="wbCloseSheet()">Close</button>';
   document.getElementById("wb-sheet-body").innerHTML = h;
   document.getElementById("wb-sheet").classList.add("show");
+}
+
+let inspStopShow = {}, inspRouteCache = [];
+function inspToggleStop(i) { inspStopShow[i] = !inspStopShow[i]; renderInspection(); }
+// "All OK here": every group of the stop that is not answered yet becomes All OK
+function inspStopOK(i) {
+  const s = inspRouteCache[i]; if (!s) return;
+  const L = inspLocal();
+  if (!L.drive || !L.trans) { showToast("Choose drive and transmission first."); return; }
+  const open = s.groups.filter(g => !L.groups[g]);
+  if (!open.length) return;
+  if (!confirm(s.stop + ":\nMark " + open.length + " group(s) All OK?\n\n" + open.join("\n") + "\n\nOnly if you checked them and found nothing.")) return;
+  const q = inspQ();
+  open.forEach(g => q.push({ clientId: wbNewId(), machine: inspMachine, group: g, result: "OK", problems: [], seconds: 0, answeredAt: Date.now(), stopOk: true }));
+  inspSaveQ(q);
+  renderInspection();
+  inspUploadAll(true);
 }
 
 function inspSaveGroup(result) {
