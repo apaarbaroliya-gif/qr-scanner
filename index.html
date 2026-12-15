@@ -238,6 +238,23 @@
   .jobs-bar { height: 5px; background: var(--border); border-radius: 3px; margin-top: 5px; overflow: hidden; }
   .jobs-bar div { height: 100%; background: #4ade80; }
   .lrn-tabs { display:flex; gap: 6px; margin: 10px 0; }
+  .pc-prog { height: 8px; background: var(--border); border-radius: 4px; overflow: hidden; margin: 6px 0 10px; }
+  .pc-prog > div { height: 100%; background: #22c55e; }
+  .pc-f { margin-bottom: 10px; }
+  .pc-f label { display:block; font-size: 12px; color: var(--muted); margin-bottom: 2px; }
+  .pc-f .pc-in { display:flex; gap: 6px; align-items: center; }
+  .pc-f .pc-in input, .pc-f .pc-in select { flex: 1; margin: 0 !important; }
+  .pc-na { padding: 8px 10px; border-radius: 8px; border: 1px solid var(--border); background: transparent; color: var(--muted); font-size: 12px; white-space: nowrap; }
+  .pc-na.on { background: #64748b; color: #fff; border-color: #64748b; }
+  .pc-f.empty label { color: #f59e0b; }
+  .pc-photos { display:flex; gap: 8px; flex-wrap: wrap; margin: 6px 0 12px; }
+  .pc-photos .pc-ph { position: relative; width: 96px; height: 96px; border-radius: 10px; overflow: hidden; border: 1px solid var(--border); }
+  .pc-photos .pc-ph img { width: 100%; height: 100%; object-fit: cover; }
+  .pc-photos .pc-ph a { position:absolute; top: 2px; right: 4px; color: #fff; text-shadow: 0 0 3px #000; text-decoration: none; font-size: 16px; }
+  .pc-photos .pc-add { width: 96px; height: 96px; border-radius: 10px; border: 2px dashed var(--border); display:flex; align-items:center; justify-content:center; font-size: 13px; color: var(--muted); text-align: center; cursor: pointer; }
+  .pc-ref { font-size: 12px; color: var(--muted); background: var(--card); border: 1px solid var(--border); border-radius: 10px; padding: 8px 10px; margin-bottom: 10px; }
+  .pc-bar { position: sticky; bottom: 0; background: var(--bg, #0b0f17); padding: 10px 0; display:flex; gap: 8px; }
+  .pc-bar > * { flex: 1; margin: 0 !important; }
   .insp-stop { display:flex; justify-content: space-between; align-items: center; gap: 8px; }
   .insp-stop .btn { width: auto !important; margin: 0 !important; font-size: 12px; padding: 6px 10px !important; }
   .insp-more { display:block; margin: 8px 0; color: var(--accent, #f5c518); font-size: 13px; }
@@ -789,6 +806,17 @@
     <input type="file" id="jobs-cam" accept="image/*" capture="environment" style="display:none" onchange="jobsPhotoChosen(this)">
   </div>
 
+  <!-- SCREEN: PARTS CHECK (parts team, 20 parts a day) -->
+  <div class="screen" id="screen-pc">
+    <div class="topbar" style="margin-right:48px">
+      <button class="btn-outline" onclick="pcBack()">&larr; Back</button>
+      <span class="page-title" style="flex:1" id="pc-title">Parts Check</span>
+    </div>
+    <div class="alert" id="alert-pc" style="white-space:pre-line"></div>
+    <div id="pc-body"></div>
+    <input type="file" accept="image/*" capture="environment" id="pc-cam" style="display:none" onchange="pcPhotoChosen(this)">
+  </div>
+
   <!-- SCREEN: PARTS RETURN (parts room) -->
   <div class="screen" id="screen-pr">
     <div class="topbar" style="margin-right:48px">
@@ -1016,7 +1044,8 @@ const MODULE_META = {
   "Master Learning": { icon: "&#128202;", desc: "Admin: Master changes suggested from real parts and hours" },
   "Jobs Done": { icon: "&#128736;", desc: "Close each problem when fixed, with an after photo" },
   "Parts Return": { icon: "&#128230;", desc: "Parts room: confirm parts returned or sent to another machine" },
-  "Parts Needed": { icon: "&#128722;", desc: "Parts the approved jobs will need that are short in stock" }
+  "Parts Needed": { icon: "&#128722;", desc: "Parts the approved jobs will need that are short in stock" },
+  "Parts Check": { icon: "&#128203;", desc: "Parts team: verify 20 parts a day - every field + photos" }
 };
 
 // ============================================================
@@ -1609,6 +1638,11 @@ async function openModule(mod) {
     hideAlert(document.getElementById("alert-pn"));
     showScreen("screen-pn");
     await openPartsNeeded(false);
+  } else if (mod === "Parts Check") {
+    hideAlert(document.getElementById("alert-pc"));
+    pcPart = null;
+    showScreen("screen-pc");
+    await openPartsCheck();
   } else if (mod === "Parts Return") {
     hideAlert(document.getElementById("alert-pr"));
     showScreen("screen-pr");
@@ -6434,6 +6468,242 @@ async function prDecide(lineId, decision) {
     prPack = data; renderPartsReturn(); showToast(decision === "confirm" ? "Confirmed." : "Rejected - sent back to the Workshop Manager."); loadNotifications(true);
   } catch (e) { showAlert(document.getElementById("alert-pr"), "error", "No connection."); }
   finally { hideBusyOverlay(); }
+}
+
+// ============================================================
+// PARTS CHECK - parts team verifies 20 parts a day (every field or N/A + 1-3 photos)
+// ============================================================
+let pcPack = null, pcPart = null, pcTab = "t", pcPhotos = {}, pcBusy = false;
+function pcDraftKey(n) { return "wwa_pc_draft_" + n; }
+function pcDraft(n) { try { return JSON.parse(localStorage.getItem(pcDraftKey(n)) || "null"); } catch (e) { return null; } }
+async function openPartsCheck() {
+  const al = document.getElementById("alert-pc");
+  if (!pcPack) document.getElementById("pc-body").innerHTML = '<div class="notif-empty">Loading today\'s parts...</div>';
+  try {
+    const data = await callApi("getPartsCheck", {});
+    if (!data.success) { showAlert(al, "error", data.error || "Could not load."); return; }
+    pcPack = data; hideAlert(al);
+    if (pcPart) { const it = pcPack.items.find(i => i.name === pcPart.name); if (it) pcPart = it; renderPartForm(); } else renderPartsCheck();
+  } catch (e) { showAlert(al, "error", "No connection."); }
+}
+function pcBack() {
+  if (pcPart) { pcPart = null; document.getElementById("pc-title").textContent = "Parts Check"; renderPartsCheck(); window.scrollTo(0, 0); return; }
+  goHome();
+}
+function renderPartsCheck() {
+  const p = pcPack;
+  const done = p.items.filter(i => i.list.status === "Verified").length;
+  const left = p.items.filter(i => i.list.status !== "Verified");
+  const newLeft = left.filter(i => /New in Zoho/.test(i.list.reason)).length;
+  let h = '<div><b>Today: ' + done + ' of ' + p.items.length + ' verified</b>' + (newLeft ? ' <span class="wb-cant">\u00B7 ' + newLeft + ' new Zoho item(s) - fill today</span>' : '') + '</div>' +
+    '<div class="pc-prog"><div style="width:' + (p.items.length ? Math.round(done * 100 / p.items.length) : 100) + '%"></div></div>' +
+    '<div class="wb-muted">Whole Parts Master: ' + p.totals.verified + ' of ' + p.totals.parts + ' parts verified.</div>';
+  h += '<div class="lrn-tabs"><button class="' + (pcTab === "t" ? "on" : "") + '" onclick="pcTab=\'t\';renderPartsCheck()">Today (' + left.length + ' left)</button>' +
+    (p.canReview ? '<button class="' + (pcTab === "i" ? "on" : "") + '" onclick="pcTab=\'i\';renderPartsCheck()">Issues (' + p.issues.length + ')</button>' : '') +
+    '<button class="' + (pcTab === "d" ? "on" : "") + '" onclick="pcTab=\'d\';renderPartsCheck()">Done</button></div>';
+  if (pcTab === "t") {
+    if (!left.length) h += '<div class="notif-empty">\u2705 All of today\'s parts are verified.</div>';
+    const row = i => {
+      const dr = pcDraft(i.name);
+      const tag = /New in Zoho/.test(i.list.reason) ? '<span class="im-tag" style="color:#f87171;border-color:#f87171">NEW in Zoho</span>' : /^Carried/.test(i.list.reason) ? '<span class="im-tag" style="color:#f59e0b;border-color:#f59e0b">carried over</span>' : '';
+      return '<div class="wb-inv' + (i.list.status === "Verified" ? '' : (/New in Zoho|^Carried/.test(i.list.reason) ? ' pr-late' : '')) + '" onclick="pcOpenPart(' + escAttr(JSON.stringify(i.name)) + ')" style="cursor:pointer"><div><b>' + escHtml(i.name) + '</b>' + tag +
+        '<div class="wb-muted">' + escHtml(i.list.usage || i.list.reason) + '</div>' +
+        '<div class="wb-muted">' + (i.list.status === "Verified" ? '\u2714 verified by ' + escHtml(i.list.by) : i.missing.length + ' field(s) empty \u00B7 \uD83D\uDCF7 ' + i.photos + '/' + p.maxPhotos + (dr ? ' \u00B7 draft on phone' : '')) + '</div></div>' +
+        '<div class="insp-glabel">' + (i.list.status === "Verified" ? '\u2714' : '\u203A') + '</div></div>';
+    };
+    left.forEach(i => { h += row(i); });
+    const v = p.items.filter(i => i.list.status === "Verified");
+    if (v.length) h += '<div class="wb-section">\u2714 Verified today (' + v.length + ')</div>' + v.map(row).join("");
+  } else if (pcTab === "i") {
+    if (!p.issues.length) h += '<div class="notif-empty">\u2705 No open issues.</div>';
+    p.issues.forEach(x => {
+      h += '<div class="card sr-card"><div><b>' + escHtml(x.part) + '</b></div><div class="wb-muted">' + escHtml(x.date) + ' \u00B7 by ' + escHtml(x.by) + '</div>' +
+        '<div style="margin:6px 0;white-space:pre-line">' + escHtml(x.issues) + '</div>' +
+        '<div class="sr-row"><div><button class="btn btn-outline" onclick="pcOpenPart(' + escAttr(JSON.stringify(x.part)) + ')">Open part</button></div>' +
+        '<div><button class="btn btn-success" onclick="pcIssue(' + x.row + ',' + escAttr(JSON.stringify(x.part)) + ',\'fixed\')">\u2714 Fixed</button></div></div>' +
+        '<a href="#" class="wb-muted" onclick="pcIssue(' + x.row + ',' + escAttr(JSON.stringify(x.part)) + ',\'ok\');return false">It is correct as it is</a></div>';
+    });
+  } else {
+    if (!p.recent.length) h += '<div class="notif-empty">Nothing verified yet.</div>';
+    p.recent.forEach(x => {
+      h += '<div class="wb-inv" onclick="pcOpenPart(' + escAttr(JSON.stringify(x.part)) + ')" style="cursor:pointer"><div><b>' + escHtml(x.part) + '</b><div class="wb-muted">' + escHtml(x.by) + ' \u00B7 ' + (x.at ? new Date(x.at).toLocaleString() : '') + '</div>' +
+        (x.issues ? '<div class="wb-cant">\u26A0 ' + escHtml(x.issues.split("\n")[0]) + '</div>' : '') + '</div></div>';
+    });
+  }
+  document.getElementById("pc-body").innerHTML = h;
+}
+async function pcIssue(row, part, decision) {
+  const note = prompt(decision === "fixed" ? "What did you fix? (optional)" : "Why is it correct? (optional)", "");
+  if (note === null) return;
+  showBusyOverlay();
+  try {
+    const data = await callApi("decidePartIssue", { row: row, part: part, decision: decision, note: note });
+    if (!data.success) { showAlert(document.getElementById("alert-pc"), "error", data.error || "Could not save."); return; }
+    pcPack = data; renderPartsCheck(); showToast("Issue closed."); loadNotifications(true);
+  } catch (e) { showAlert(document.getElementById("alert-pc"), "error", "No connection."); }
+  finally { hideBusyOverlay(); }
+}
+async function pcOpenPart(name) {
+  let it = pcPack.items.find(i => i.name === name);
+  if (!it) {
+    showBusyOverlay();
+    try {
+      const r = await callApi("getPartCheckItem", { part: name });
+      if (!r.success) { showAlert(document.getElementById("alert-pc"), "error", r.error || "Not found."); return; }
+      it = r.item;
+    } catch (e) { showAlert(document.getElementById("alert-pc"), "error", "No connection."); return; }
+    finally { hideBusyOverlay(); }
+  }
+  pcPart = it;
+  hideAlert(document.getElementById("alert-pc"));
+  renderPartForm();
+  window.scrollTo(0, 0);
+  pcLoadPhotos(name);
+}
+// values on screen: draft on the phone first, then the Master
+function pcValues() {
+  const dr = pcDraft(pcPart.name) || {};
+  const v = {};
+  pcPack.fields.forEach(f => { v[f.h] = f.h in dr ? dr[f.h] : (pcPart.values[f.h] || ""); });
+  return v;
+}
+function pcFieldHtml(f, val) {
+  const na = val === "N/A";
+  const id = "pcf_" + pcPack.fields.indexOf(f);
+  let inp;
+  if (f.type === "list") {
+    const opts = f.options.slice();
+    if (val && !na && opts.indexOf(val) === -1) opts.unshift(val);
+    const free = f.h === "Part Common Name" || f.h === "Vendor Name" || f.h === "TOP 2ND VENDOR";
+    if (free) inp = '<input id="' + id + '" list="' + id + '_l" value="' + escAttr(na ? "" : val) + '"' + (na ? ' disabled' : '') + ' oninput="pcSet(' + pcPack.fields.indexOf(f) + ',this.value)" placeholder="type to search">' +
+      '<datalist id="' + id + '_l">' + opts.map(o => '<option value="' + escAttr(o) + '">').join("") + '</datalist>';
+    else inp = '<select id="' + id + '"' + (na ? ' disabled' : '') + ' onchange="pcSet(' + pcPack.fields.indexOf(f) + ',this.value)"><option value="">- choose -</option>' +
+      opts.map(o => '<option' + (o === val ? ' selected' : '') + '>' + escHtml(o) + '</option>').join("") + '</select>';
+  } else {
+    const t = f.type === "num" ? 'inputmode="decimal"' : f.type === "date" ? 'type="date"' : '';
+    inp = '<input id="' + id + '" ' + t + (f.suggest && f.suggest.length ? ' list="' + id + '_l"' : '') + ' value="' + escAttr(na ? "" : val) + '"' + (na ? ' disabled' : '') + ' oninput="pcSet(' + pcPack.fields.indexOf(f) + ',this.value)">' +
+      (f.suggest && f.suggest.length ? '<datalist id="' + id + '_l">' + f.suggest.map(o => '<option value="' + escAttr(o) + '">').join("") + '</datalist>' : '');
+  }
+  return '<div class="pc-f' + (val ? '' : ' empty') + '" id="' + id + '_w"><label>' + escHtml(f.label) + (val ? '' : ' \u2022 empty') + '</label><div class="pc-in">' + inp +
+    (f.na ? '<button class="pc-na' + (na ? ' on' : '') + '" onclick="pcToggleNA(' + pcPack.fields.indexOf(f) + ')">N/A</button>' : '') + '</div></div>';
+}
+function renderPartForm() {
+  const it = pcPart, p = pcPack;
+  document.getElementById("pc-title").textContent = "Verify part";
+  const v = pcValues();
+  const empty = p.fields.filter(f => !v[f.h]).length;
+  let h = '<h3 style="margin:4px 0">' + escHtml(it.name) + '</h3>';
+  if (it.list) h += '<div class="wb-muted">' + escHtml(it.list.reason) + (it.list.usage ? ' \u00B7 ' + escHtml(it.list.usage) : '') + '</div>';
+  if (it.verifiedOn) h += '<div class="im-ok">\u2714 Verified ' + escHtml(it.verifiedOn) + ' by ' + escHtml(it.verifiedBy) + '</div>';
+  h += '<div class="pc-ref">Zoho: ' + (it.zoho ? 'stock ' + it.zoho.stock + ' \u00B7 rate \u20B9' + it.zoho.rate + (it.zoho.partNo ? ' \u00B7 part no ' + escHtml(it.zoho.partNo) : '') + (it.zoho.brand ? ' \u00B7 ' + escHtml(it.zoho.brand) : '') : 'not found') +
+    '<br>Last purchase rate ' + escHtml(it.info["Last Purchase Rate"] || "-") + ' \u00B7 used on ' + escHtml(it.info["Used on Machines"] || "0") + ' machine(s)' +
+    (it.usage && !(it.list && it.list.usage) ? ' \u00B7 used ' + it.usage.lines + ' times lately' : '') + '</div>';
+  h += '<div class="wb-section">\uD83D\uDCF7 Photos (1 to ' + p.maxPhotos + ')</div><div class="pc-photos" id="pc-photos">' + pcPhotosHtml() + '</div>';
+  let sec = "";
+  p.fields.forEach(f => {
+    if (f.section !== sec) { sec = f.section; h += '<div class="wb-section">' + escHtml(sec) + '</div>'; }
+    h += pcFieldHtml(f, v[f.h]);
+  });
+  h += '<div class="wb-muted" style="margin:6px 0">Fill every field. If a field does not apply to this part, tap N/A. Your entries are kept on this phone until you save.</div>';
+  if (p.canCheck || p.canReview) h += '<div class="pc-bar"><button class="btn btn-outline" onclick="pcSave(false)">Save</button><button class="btn btn-success" id="pc-verify" onclick="pcSave(true)">' + pcVerifyLabel(empty) + '</button></div>';
+  document.getElementById("pc-body").innerHTML = h;
+}
+function pcVerifyLabel(empty) {
+  const ph = (pcPhotos[pcPart.name] || null);
+  const n = ph ? ph.length : pcPart.photos;
+  return empty ? '\u2714 Verify (' + empty + ' empty)' : !n ? '\u2714 Verify (add a photo)' : '\u2714 Verify part';
+}
+function pcSet(i, val) {
+  const f = pcPack.fields[i];
+  const dr = pcDraft(pcPart.name) || {};
+  dr[f.h] = val;
+  localStorage.setItem(pcDraftKey(pcPart.name), JSON.stringify(dr));
+  const w = document.getElementById("pcf_" + i + "_w");
+  if (w) { w.classList.toggle("empty", !val); w.querySelector("label").textContent = f.label + (val ? "" : " \u2022 empty"); }
+  const b = document.getElementById("pc-verify");
+  if (b) { const v = pcValues(); b.textContent = pcVerifyLabel(pcPack.fields.filter(x => !v[x.h]).length); }
+}
+function pcToggleNA(i) {
+  const f = pcPack.fields[i];
+  const cur = pcValues()[f.h];
+  pcSet(i, cur === "N/A" ? "" : "N/A");
+  const w = document.getElementById("pcf_" + i + "_w");
+  if (w) w.outerHTML = pcFieldHtml(f, pcValues()[f.h]);
+}
+function pcPhotosHtml() {
+  const ph = pcPhotos[pcPart.name];
+  const can = pcPack.canCheck || pcPack.canReview;
+  if (!ph) return '<div class="wb-muted">' + (pcPart.photos ? 'Loading ' + pcPart.photos + ' photo(s)...' : 'No photo yet.') + '</div>' + (can && pcPart.photos < pcPack.maxPhotos ? '<div class="pc-add" onclick="pcAddPhoto()">+ Photo</div>' : '');
+  return ph.map(x => '<div class="pc-ph"><img src="' + x.dataUrl + '">' + (can ? '<a href="#" onclick="pcDelPhoto(' + escAttr(JSON.stringify(x.id)) + ');return false">\u2716</a>' : '') + '</div>').join("") +
+    (can && ph.length < pcPack.maxPhotos ? '<div class="pc-add" onclick="pcAddPhoto()">+ Photo<br>' + (ph.length + 1) + ' of ' + pcPack.maxPhotos + '</div>' : '');
+}
+function pcShowPhotos() { const el = document.getElementById("pc-photos"); if (el && pcPart) el.innerHTML = pcPhotosHtml(); const b = document.getElementById("pc-verify"); if (b) { const v = pcValues(); b.textContent = pcVerifyLabel(pcPack.fields.filter(x => !v[x.h]).length); } }
+async function pcLoadPhotos(name) {
+  if (!pcPart || !pcPart.photos) { pcPhotos[name] = []; pcShowPhotos(); return; }
+  try {
+    const r = await callApi("getPartPhotos", { part: name });
+    if (r.success) { pcPhotos[name] = r.photos; if (pcPart && pcPart.name === name) pcShowPhotos(); }
+  } catch (e) { /* offline - keep the count */ }
+}
+function pcAddPhoto() { const inp = document.getElementById("pc-cam"); inp.value = ""; inp.click(); }
+async function pcPhotoChosen(inp) {
+  const file = inp.files && inp.files[0];
+  if (!file || !pcPart) return;
+  const name = pcPart.name;
+  const al = document.getElementById("alert-pc");
+  showBusyOverlay();
+  try {
+    const base64 = await inspCompress(file);
+    const r = await callApi("uploadPartPhoto", { part: name, base64: base64, clientId: wbNewId() });
+    if (!r.success) { showAlert(al, "error", r.error || "Photo not saved."); return; }
+    pcPhotos[name] = r.photos; pcPart.photos = r.photos.length;
+    const li = pcPack.items.find(i => i.name === name); if (li) li.photos = r.photos.length;
+    pcShowPhotos(); hideAlert(al);
+  } catch (e) { showAlert(al, "error", "No connection - photo not saved. Try again."); }
+  finally { hideBusyOverlay(); }
+}
+async function pcDelPhoto(id) {
+  if (!confirm("Remove this photo?")) return;
+  const name = pcPart.name;
+  showBusyOverlay();
+  try {
+    const r = await callApi("deletePartPhoto", { part: name, fileId: id });
+    if (!r.success) { showAlert(document.getElementById("alert-pc"), "error", r.error || "Could not remove."); return; }
+    pcPhotos[name] = r.photos; pcPart.photos = r.photos.length;
+    const li = pcPack.items.find(i => i.name === name); if (li) li.photos = r.photos.length;
+    pcShowPhotos();
+  } catch (e) { showAlert(document.getElementById("alert-pc"), "error", "No connection."); }
+  finally { hideBusyOverlay(); }
+}
+async function pcSave(verify) {
+  if (pcBusy) return;
+  const al = document.getElementById("alert-pc");
+  const v = pcValues();
+  if (verify) {
+    const miss = pcPack.fields.filter(f => !v[f.h]).map(f => f.label);
+    if (miss.length) { showAlert(al, "error", "Fill or tap N/A:\n" + miss.join(", ")); window.scrollTo(0, 0); return; }
+    const n = (pcPhotos[pcPart.name] || []).length || pcPart.photos;
+    if (!n) { showAlert(al, "error", "Add at least 1 photo of the part."); window.scrollTo(0, 0); return; }
+  }
+  pcBusy = true; showBusyOverlay();
+  try {
+    const data = await callApi("savePartCheck", { part: pcPart.name, values: v, verify: verify });
+    if (!data.success) { showAlert(al, "error", data.error || "Could not save."); window.scrollTo(0, 0); return; }
+    localStorage.removeItem(pcDraftKey(pcPart.name));
+    pcPack = data;
+    const iss = (data.saved && data.saved.issues) || [];
+    if (verify) {
+      showToast("\u2714 " + pcPart.name + " verified." + (iss.length ? " " + iss.length + " issue(s) sent to Admin." : ""));
+      pcPart = null; document.getElementById("pc-title").textContent = "Parts Check"; renderPartsCheck(); window.scrollTo(0, 0);
+    } else {
+      const it = pcPack.items.find(i => i.name === pcPart.name); if (it) pcPart = it;
+      showToast("Saved." + (iss.length ? " " + iss.length + " issue(s) sent to Admin." : "")); renderPartForm();
+    }
+    if (iss.length) showAlert(al, "info", "Sent to Admin to check:\n" + iss.join("\n"));
+    else hideAlert(al);
+    loadNotifications(true);
+  } catch (e) { showAlert(al, "error", "No connection - your entries are kept on this phone. Try again."); }
+  finally { pcBusy = false; hideBusyOverlay(); }
 }
 
 // Item Matching: parts waiting for the parts room
