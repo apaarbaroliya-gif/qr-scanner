@@ -6597,7 +6597,7 @@ function pcSimHtml() {
     sims.forEach((x, k) => {
       const d = st.sim[x.name] || {};
       h += '<div class="pc-sim' + (d.same === true ? ' same' : d.same === false ? ' diff' : '') + '"><b>' + escHtml(x.name) + '</b>' +
-        '<div class="wb-muted">' + [x.brand && 'brand ' + x.brand, x.vendor && 'vendor ' + x.vendor, x.partNo && 'part no ' + x.partNo, x.stock !== null && 'stock ' + x.stock, x.verified && '\u2714 verified'].filter(Boolean).map(escHtml).join(' \u00B7 ') + '</div>';
+        '<div class="wb-muted">' + [x.commonName && x.commonName + (x.spec ? ' | ' + x.spec : ''), x.brand && 'brand ' + x.brand, x.vendor && 'vendor ' + x.vendor, x.partNo && 'part no ' + x.partNo, x.stock !== null && 'stock ' + x.stock, x.verified && '\u2714 verified'].filter(Boolean).map(escHtml).join(' \u00B7 ') + '</div>';
       if (can) h += '<div class="sr-row"><div><button class="btn btn-success' + (d.same === true ? ' on' : '') + '" onclick="pcSimSet(' + k + ',true)">Same part</button></div>' +
         '<div><button class="btn btn-outline' + (d.same === false ? ' on' : '') + '" onclick="pcSimSet(' + k + ',false)">Different</button></div></div>';
       if (d.same === true) {
@@ -6876,7 +6876,7 @@ function renderPartsNeeded() {
   Object.keys(byMn).forEach(mn => {
     h += '<div class="wb-section">' + escHtml(mn) + ' (' + byMn[mn].length + ')</div>';
     byMn[mn].forEach(a => {
-      h += '<div class="card sr-card' + (a.status === "Open" ? ' pr-late' : '') + '"><div><b>' + escHtml(a.part) + '</b>' + (a.kind === "Common name" ? ' <span class="im-tag">common name</span>' : '') + '</div>' +
+      h += '<div class="card sr-card' + (a.status === "Open" ? ' pr-late' : '') + '"><div><b>' + escHtml(a.part) + '</b>' + (a.kind && a.kind !== "Zoho item" ? ' <span class="im-tag">' + escHtml(a.kind.toLowerCase()) + '</span>' : '') + '</div>' +
         '<div>Need ' + a.qty + ' · <span class="' + (a.stock < a.qty ? 'wb-cant' : 'im-ok') + '">in stock ' + a.stock + '</span>' + (a.status === "Ordered" ? ' · 🚚 ordered' + (a.expected ? ', expected ' + escHtml(a.expected) : '') : '') + '</div>' +
         '<div class="wb-muted">' + escHtml(a.problem) + ' → ' + escHtml(a.job) + '</div>' +
         '<div class="wb-muted" style="font-size:11px">' + escHtml(a.basis) + (a.key ? ' · ' + escHtml(a.key) : '') + '</div>';
