@@ -255,6 +255,17 @@
   .pc-ref { font-size: 12px; color: var(--muted); background: var(--card); border: 1px solid var(--border); border-radius: 10px; padding: 8px 10px; margin-bottom: 10px; }
   .pc-bar { position: sticky; bottom: 0; background: var(--bg, #0b0f17); padding: 10px 0; display:flex; gap: 8px; }
   .pc-bar > * { flex: 1; margin: 0 !important; }
+  .pc-pick { position: relative; flex: 1; }
+  .pc-pick input { width: 100%; margin: 0 !important; }
+  .pc-pick-list { display:none; position:absolute; left:0; right:0; top: 100%; z-index: 20; background: var(--card); border:1px solid var(--border); border-radius: 10px; max-height: 260px; overflow-y: auto; box-shadow: 0 6px 20px rgba(0,0,0,.4); }
+  .pc-pick-list div { padding: 10px 12px; border-bottom: 1px solid var(--border); font-size: 14px; cursor: pointer; }
+  .pc-pick-list div.add { color: #22c55e; font-weight: 600; }
+  .pc-sim { border:1px solid var(--border); border-radius: 10px; padding: 10px; margin-bottom: 8px; background: var(--card); }
+  .pc-sim.same { border-color: #22c55e; }
+  .pc-sim.diff { opacity: .6; }
+  .pc-sim .sr-row { margin-top: 6px; }
+  .pc-sim .btn { margin: 0 !important; padding: 8px !important; font-size: 13px; }
+  .pc-sim .btn.on { outline: 2px solid #fff; }
   .insp-stop { display:flex; justify-content: space-between; align-items: center; gap: 8px; }
   .insp-stop .btn { width: auto !important; margin: 0 !important; font-size: 12px; padding: 6px 10px !important; }
   .insp-more { display:block; margin: 8px 0; color: var(--accent, #f5c518); font-size: 13px; }
@@ -6567,6 +6578,112 @@ function pcValues() {
   pcPack.fields.forEach(f => { v[f.h] = f.h in dr ? dr[f.h] : (pcPart.values[f.h] || ""); });
   return v;
 }
+function pcSimState() { const dr = pcDraft(pcPart.name) || {}; return { sim: dr.__sim || {}, pref: dr.__pref || {} }; }
+function pcSaveSim(sim, pref) {
+  const dr = pcDraft(pcPart.name) || {};
+  if (sim) dr.__sim = sim; if (pref) dr.__pref = pref;
+  localStorage.setItem(pcDraftKey(pcPart.name), JSON.stringify(dr));
+}
+function pcSimOpen() { const st = pcSimState(); return (pcPart.similar || []).filter(x => { const d = st.sim[x.name]; return !d || (d.same !== true && d.same !== false); }).length; }
+function pcSimHtml() {
+  const sims = pcPart.similar || [];
+  const st = pcSimState();
+  const can = pcPack.canCheck || pcPack.canReview;
+  const vf = pcPack.fields.find(f => f.h === "Vendor Name") || { options: [] };
+  const bf = pcPack.fields.find(f => f.h === "Brand ( TOP 1 VENDOR )") || { suggest: [] };
+  let h = '';
+  if (sims.length) {
+    h += '<div class="wb-section">\uD83D\uDD0D Similar items in stock (' + sims.length + ')</div><div class="wb-muted" style="margin-bottom:6px">Is each one the same part (other name / brand)? Same parts get this part\'s data.</div>';
+    sims.forEach((x, k) => {
+      const d = st.sim[x.name] || {};
+      h += '<div class="pc-sim' + (d.same === true ? ' same' : d.same === false ? ' diff' : '') + '"><b>' + escHtml(x.name) + '</b>' +
+        '<div class="wb-muted">' + [x.brand && 'brand ' + x.brand, x.vendor && 'vendor ' + x.vendor, x.partNo && 'part no ' + x.partNo, x.stock !== null && 'stock ' + x.stock, x.verified && '\u2714 verified'].filter(Boolean).map(escHtml).join(' \u00B7 ') + '</div>';
+      if (can) h += '<div class="sr-row"><div><button class="btn btn-success' + (d.same === true ? ' on' : '') + '" onclick="pcSimSet(' + k + ',true)">Same part</button></div>' +
+        '<div><button class="btn btn-outline' + (d.same === false ? ' on' : '') + '" onclick="pcSimSet(' + k + ',false)">Different</button></div></div>';
+      if (d.same === true) {
+        h += '<div class="pc-f" style="margin-top:8px"><label>Brand of this item</label><div class="pc-in"><input list="pc-brand-l" value="' + escAttr(d.brand || "") + '" oninput="pcSimField(' + k + ',\'brand\',this.value)"></div></div>' +
+          '<div class="pc-f"><label>Vendor of this item</label><div class="pc-in"><input list="pc-vendor-l" value="' + escAttr(d.vendor || "") + '" oninput="pcSimField(' + k + ',\'vendor\',this.value)"></div></div>';
+      }
+      h += '</div>';
+    });
+  }
+  h += '<div id="pc-pref">' + pcPrefHtml() + '</div>';
+  h += '<datalist id="pc-brand-l">' + (bf.suggest || []).map(o => '<option value="' + escAttr(o) + '">').join("") + '</datalist>' +
+    '<datalist id="pc-vendor-l">' + (vf.options || []).map(o => '<option value="' + escAttr(o) + '">').join("") + '</datalist>';
+  return h;
+}
+function pcPrefHtml() {
+  const sims = pcPart.similar || [];
+  const st = pcSimState();
+  let h = '';
+  const sames = sims.filter(x => (st.sim[x.name] || {}).same === true);
+  const grp = pcPart.group || [];
+  if (sames.length || grp.length) {
+    const v = pcValues();
+    const uniq = a => a.map(x => String(x || "").trim()).filter(x => x && x !== "N/A").filter((x, i, arr) => arr.findIndex(y => y.toUpperCase() === x.toUpperCase()) === i);
+    const brands = uniq([v["Brand ( TOP 1 VENDOR )"]].concat(grp.map(g => g.brand), sames.map(x => (st.sim[x.name] || {}).brand)));
+    const vendors = uniq([v["Vendor Name"], v["TOP 2ND VENDOR"]].concat(grp.map(g => g.vendor), sames.map(x => (st.sim[x.name] || {}).vendor)));
+    const pref = Object.assign({}, pcPart.preferred || {}, st.pref);
+    const sel = (key, list) => '<select onchange="pcPrefSet(\'' + key + '\',this.value)"><option value="">- choose -</option>' + list.map(o => '<option' + (o === pref[key] ? ' selected' : '') + '>' + escHtml(o) + '</option>').join("") + '</select>';
+    h += '<div class="wb-section">\u2B50 Preferred for this part (' + (sames.length + grp.length + 1) + ' items)</div>' +
+      (grp.length ? '<div class="wb-muted">Already same part: ' + grp.map(g => escHtml(g.name)).join(", ") + '</div>' : '') +
+      '<div class="pc-f"><label>Preferred brand</label><div class="pc-in">' + sel("brand", brands) + '</div></div>' +
+      '<div class="pc-f"><label>Preferred vendor</label><div class="pc-in">' + sel("vendor", vendors) + '</div></div>';
+  }
+  return h;
+}
+function pcPrefRender() { const el = document.getElementById("pc-pref"); if (el) el.innerHTML = pcPrefHtml(); pcVerifyRefresh(); }
+function pcSimRender() { const el = document.getElementById("pc-sim"); if (el) el.innerHTML = pcSimHtml(); pcVerifyRefresh(); }
+function pcSimSet(k, same) {
+  const x = pcPart.similar[k]; const st = pcSimState();
+  const d = st.sim[x.name] || {};
+  d.same = same;
+  if (same) { if (!d.brand) d.brand = x.brand || ""; if (!d.vendor) d.vendor = x.vendor || ""; }
+  st.sim[x.name] = d; pcSaveSim(st.sim, null); pcSimRender();
+}
+function pcSimField(k, key, val) {
+  const x = pcPart.similar[k]; const st = pcSimState();
+  st.sim[x.name] = Object.assign(st.sim[x.name] || {}, { [key]: val }); pcSaveSim(st.sim, null); pcPrefRender();
+}
+function pcPrefSet(key, val) { const st = pcSimState(); st.pref[key] = val; pcSaveSim(null, st.pref); pcVerifyRefresh(); }
+function pcPrefNeeded() {
+  const st = pcSimState();
+  const sames = (pcPart.similar || []).filter(x => (st.sim[x.name] || {}).same === true);
+  if (!sames.length && !(pcPart.group || []).length) return false;
+  const pref = Object.assign({}, pcPart.preferred || {}, st.pref);
+  return !pref.brand || !pref.vendor;
+}
+function pcVerifyRefresh() { const b = document.getElementById("pc-verify"); if (b) { const v = pcValues(); b.textContent = pcVerifyLabel(pcPack.fields.filter(x => !v[x.h]).length); } }
+
+// common name: searchable list; a name that is not in the list can be added as new
+function pcPickHtml(i, f, val) {
+  const id = "pcf_" + i;
+  return '<div class="pc-pick"><input id="' + id + '" value="' + escAttr(val) + '" autocomplete="off" placeholder="type to search" oninput="pcPickInput(' + i + ',this.value)" onfocus="pcPickInput(' + i + ',this.value)" onblur="setTimeout(()=>{const l=document.getElementById(\'' + id + '_pl\');if(l)l.style.display=\'none\'},200)">' +
+    '<div class="pc-pick-list" id="' + id + '_pl"></div></div>';
+}
+function pcPickInput(i, q) {
+  const f = pcPack.fields[i];
+  const l = document.getElementById("pcf_" + i + "_pl");
+  const t = String(q || "").trim().toUpperCase();
+  const words = t.split(/\s+/).filter(Boolean);
+  const exact = f.options.find(o => o.toUpperCase() === t);
+  // typed text counts only once it is picked from the list
+  const cur = pcValues()[f.h];
+  if (exact) { if (cur !== exact) pcSet(i, exact); } else if (cur && cur !== t) pcSet(i, "");
+  const hits = f.options.filter(o => words.every(w => o.toUpperCase().indexOf(w) !== -1)).slice(0, 40);
+  let h = hits.map(o => '<div onmousedown="pcPickSet(' + i + ',' + escAttr(JSON.stringify(o)) + ')">' + escHtml(o) + '</div>').join("");
+  if (t && !exact) h += '<div class="add" onmousedown="pcPickSet(' + i + ',' + escAttr(JSON.stringify(t)) + ')">+ Add new common name "' + escHtml(t) + '"</div>';
+  if (!h) h = '<div class="wb-muted">Type to search</div>';
+  l.innerHTML = h; l.style.display = "block";
+}
+function pcPickSet(i, v) {
+  pcSet(i, v);
+  const inp = document.getElementById("pcf_" + i); if (inp) inp.value = v;
+  const l = document.getElementById("pcf_" + i + "_pl"); if (l) l.style.display = "none";
+  const f = pcPack.fields[i];
+  if (v && f.options.indexOf(v) === -1) showToast("New common name - it will be added when you save.");
+}
+
 function pcFieldHtml(f, val) {
   const na = val === "N/A";
   const id = "pcf_" + pcPack.fields.indexOf(f);
@@ -6574,8 +6691,9 @@ function pcFieldHtml(f, val) {
   if (f.type === "list") {
     const opts = f.options.slice();
     if (val && !na && opts.indexOf(val) === -1) opts.unshift(val);
-    const free = f.h === "Part Common Name" || f.h === "Vendor Name" || f.h === "TOP 2ND VENDOR";
-    if (free) inp = '<input id="' + id + '" list="' + id + '_l" value="' + escAttr(na ? "" : val) + '"' + (na ? ' disabled' : '') + ' oninput="pcSet(' + pcPack.fields.indexOf(f) + ',this.value)" placeholder="type to search">' +
+    const free = f.h === "Vendor Name" || f.h === "TOP 2ND VENDOR";
+    if (f.h === "Part Common Name") inp = pcPickHtml(pcPack.fields.indexOf(f), f, na ? "" : val);
+    else if (free) inp = '<input id="' + id + '" list="' + id + '_l" value="' + escAttr(na ? "" : val) + '"' + (na ? ' disabled' : '') + ' oninput="pcSet(' + pcPack.fields.indexOf(f) + ',this.value)" placeholder="type to search">' +
       '<datalist id="' + id + '_l">' + opts.map(o => '<option value="' + escAttr(o) + '">').join("") + '</datalist>';
     else inp = '<select id="' + id + '"' + (na ? ' disabled' : '') + ' onchange="pcSet(' + pcPack.fields.indexOf(f) + ',this.value)"><option value="">- choose -</option>' +
       opts.map(o => '<option' + (o === val ? ' selected' : '') + '>' + escHtml(o) + '</option>').join("") + '</select>';
@@ -6599,6 +6717,7 @@ function renderPartForm() {
     '<br>Last purchase rate ' + escHtml(it.info["Last Purchase Rate"] || "-") + ' \u00B7 used on ' + escHtml(it.info["Used on Machines"] || "0") + ' machine(s)' +
     (it.usage && !(it.list && it.list.usage) ? ' \u00B7 used ' + it.usage.lines + ' times lately' : '') + '</div>';
   h += '<div class="wb-section">\uD83D\uDCF7 Photos (1 to ' + p.maxPhotos + ')</div><div class="pc-photos" id="pc-photos">' + pcPhotosHtml() + '</div>';
+  h += '<div id="pc-sim">' + pcSimHtml() + '</div>';
   let sec = "";
   p.fields.forEach(f => {
     if (f.section !== sec) { sec = f.section; h += '<div class="wb-section">' + escHtml(sec) + '</div>'; }
@@ -6611,7 +6730,8 @@ function renderPartForm() {
 function pcVerifyLabel(empty) {
   const ph = (pcPhotos[pcPart.name] || null);
   const n = ph ? ph.length : pcPart.photos;
-  return empty ? '\u2714 Verify (' + empty + ' empty)' : !n ? '\u2714 Verify (add a photo)' : '\u2714 Verify part';
+  const so = pcSimOpen();
+  return empty ? '\u2714 Verify (' + empty + ' empty)' : !n ? '\u2714 Verify (add a photo)' : so ? '\u2714 Verify (' + so + ' similar to answer)' : pcPrefNeeded() ? '\u2714 Verify (choose preferred)' : '\u2714 Verify part';
 }
 function pcSet(i, val) {
   const f = pcPack.fields[i];
@@ -6620,8 +6740,8 @@ function pcSet(i, val) {
   localStorage.setItem(pcDraftKey(pcPart.name), JSON.stringify(dr));
   const w = document.getElementById("pcf_" + i + "_w");
   if (w) { w.classList.toggle("empty", !val); w.querySelector("label").textContent = f.label + (val ? "" : " \u2022 empty"); }
-  const b = document.getElementById("pc-verify");
-  if (b) { const v = pcValues(); b.textContent = pcVerifyLabel(pcPack.fields.filter(x => !v[x.h]).length); }
+  pcVerifyRefresh();
+  if (/^(Brand|Vendor Name|TOP 2ND)/.test(f.h) && document.getElementById("pc-sim") && ((pcPart.group || []).length || Object.values(pcSimState().sim).some(d => d.same === true))) pcPrefRender();
 }
 function pcToggleNA(i) {
   const f = pcPack.fields[i];
@@ -6684,10 +6804,18 @@ async function pcSave(verify) {
     if (miss.length) { showAlert(al, "error", "Fill or tap N/A:\n" + miss.join(", ")); window.scrollTo(0, 0); return; }
     const n = (pcPhotos[pcPart.name] || []).length || pcPart.photos;
     if (!n) { showAlert(al, "error", "Add at least 1 photo of the part."); window.scrollTo(0, 0); return; }
+    if (pcSimOpen()) { showAlert(al, "error", "Answer Same part / Different for every similar item."); document.getElementById("pc-sim").scrollIntoView(); return; }
+    const stS = pcSimState();
+    const noBV = (pcPart.similar || []).filter(x => { const d = stS.sim[x.name] || {}; return d.same === true && (!String(d.brand || "").trim() || !String(d.vendor || "").trim()); });
+    if (noBV.length) { showAlert(al, "error", "Brand and vendor needed for: " + noBV.map(x => x.name).join(", ")); document.getElementById("pc-sim").scrollIntoView(); return; }
+    if (pcPrefNeeded()) { showAlert(al, "error", "Choose the preferred brand and vendor."); document.getElementById("pc-sim").scrollIntoView(); return; }
   }
+  const stX = pcSimState();
+  const similar = (pcPart.similar || []).map(x => Object.assign({ name: x.name }, stX.sim[x.name] || {})).filter(x => x.same === true || x.same === false);
+  const preferred = Object.assign({}, pcPart.preferred || {}, stX.pref);
   pcBusy = true; showBusyOverlay();
   try {
-    const data = await callApi("savePartCheck", { part: pcPart.name, values: v, verify: verify });
+    const data = await callApi("savePartCheck", { part: pcPart.name, values: v, verify: verify, similar: similar, preferred: preferred });
     if (!data.success) { showAlert(al, "error", data.error || "Could not save."); window.scrollTo(0, 0); return; }
     localStorage.removeItem(pcDraftKey(pcPart.name));
     pcPack = data;
