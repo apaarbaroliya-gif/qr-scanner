@@ -238,6 +238,13 @@
   .jobs-bar { height: 5px; background: var(--border); border-radius: 3px; margin-top: 5px; overflow: hidden; }
   .jobs-bar div { height: 100%; background: #4ade80; }
   .lrn-tabs { display:flex; gap: 6px; margin: 10px 0; }
+  .insp-cfg { padding: 10px 12px; margin: 10px 0; }
+  .cfg-seg { flex-wrap: wrap; }
+  .cfg-seg button { font-size: 12px; padding: 7px 8px; }
+  .cfg-seg button.pre { border: 1px dashed var(--accent, #f5c518); color: var(--accent, #f5c518); }
+  .rfs-row { display:flex; align-items:center; gap: 10px; padding: 7px 2px; border-bottom: 1px solid var(--border); font-size: 14px; cursor: pointer; }
+  .rfs-box { width: 22px; height: 22px; border-radius: 6px; border: 2px solid var(--border); display:flex; align-items:center; justify-content:center; flex: none; }
+  .rfs-row.on .rfs-box { background: #4ade80; border-color: #4ade80; color: #000; }
   .lrn-tabs button { flex:1; padding: 8px; border-radius: 10px; border:1px solid var(--border); background: transparent; color: var(--text, #fff); font-size: 13px; }
   .lrn-tabs button.on { background: var(--accent, #f5c518); color: #000; font-weight: 600; }
   .lrn-p { display:block; font-size: 13px; padding: 3px 0; }
@@ -781,6 +788,16 @@
     <div id="pr-body"></div>
   </div>
 
+  <!-- SCREEN: PARTS NEEDED (parts room) -->
+  <div class="screen" id="screen-pn">
+    <div class="topbar" style="margin-right:48px">
+      <button class="btn-outline" onclick="goHome()">&larr; Back</button>
+      <span class="page-title" style="flex:1">Parts Needed</span>
+    </div>
+    <div class="alert" id="alert-pn" style="white-space:pre-line"></div>
+    <div id="pn-body"></div>
+  </div>
+
   <!-- SCREEN: SALES BOARD -->
   <div class="screen" id="screen-sboard">
     <div class="topbar" style="margin-right:48px">
@@ -987,7 +1004,8 @@ const MODULE_META = {
   "Solution Review": { icon: "&#9989;", desc: "Admin: check new solutions and save them to the Master" },
   "Master Learning": { icon: "&#128202;", desc: "Admin: Master changes suggested from real parts and hours" },
   "Jobs Done": { icon: "&#128736;", desc: "Close each problem when fixed, with an after photo" },
-  "Parts Return": { icon: "&#128230;", desc: "Parts room: confirm parts returned or sent to another machine" }
+  "Parts Return": { icon: "&#128230;", desc: "Parts room: confirm parts returned or sent to another machine" },
+  "Parts Needed": { icon: "&#128722;", desc: "Parts the approved jobs will need that are short in stock" }
 };
 
 // ============================================================
@@ -1173,6 +1191,7 @@ const SCREEN_REFRESH_FUNCTIONS = {
   "screen-lrn": () => openLearning(false),
   "screen-jobs": () => openJobs(true),
   "screen-pr": () => openPartsReturn(),
+  "screen-pn": () => openPartsNeeded(true),
   "screen-est": () => openEstimate(estMachine),
   "screen-insp": () => openInspection(inspMachine)
 };
@@ -1575,6 +1594,10 @@ async function openModule(mod) {
     wbSwitchView("bays");
     showScreen("screen-wboard");
     await openWorkshopBoard(false);
+  } else if (mod === "Parts Needed") {
+    hideAlert(document.getElementById("alert-pn"));
+    showScreen("screen-pn");
+    await openPartsNeeded(false);
   } else if (mod === "Parts Return") {
     hideAlert(document.getElementById("alert-pr"));
     showScreen("screen-pr");
@@ -3319,6 +3342,8 @@ function copyInventoryRow(idx) {
 function showAlert(el, type, msg) { el.className = "alert alert-" + type + " show"; el.textContent = msg; }
 function hideAlert(el) { el.className = "alert"; el.textContent = ""; }
 function escHtml(s) { return String(s).replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;"); }
+// safe inside an HTML attribute (onclick="...", value="..."): also escapes quotes
+function escAttr(s) { return escHtml(s).replace(/"/g, "&quot;").replace(/'/g, "&#39;"); }
 
 // Google's drive.google.com/uc?export=view links are unreliable for direct
 // <img> embedding (Google has tightened hotlinking behavior on that domain
@@ -5084,9 +5109,12 @@ function inspLocal() {
   let findings = st.findings.slice();
   let drive = st.inspection ? st.inspection.drive : "", trans = st.inspection ? st.inspection.transmission : "";
   const pending = {};
+  const cfg = Object.assign({}, (st.config && st.config.values) || {});
+  const cfgPre = Object.assign({}, (st.config && st.config.prefilled) || {});
   inspQ().filter(a => a.machine === inspMachine).forEach(a => {
     if (a.drive) drive = a.drive;
     if (a.transmission) trans = a.transmission;
+    if (a.config) Object.keys(a.config).forEach(k => { cfg[k] = a.config[k]; delete cfgPre[k]; });
     if (!a.group) return;
     groups[a.group] = { result: a.result === "OK" ? "All OK" : a.result === "NA" ? "N/A" : "Problems found", problems: (a.problems || []).length, by: currentUser, at: a.answeredAt };
     findings = findings.filter(f => f.group !== a.group).concat((a.problems || []).map(p => ({ issueId: p.issueId, group: a.group, note: p.note || "", photos: 0, by: currentUser })));
@@ -5097,7 +5125,7 @@ function inspLocal() {
     if (!drive) drive = model.indexOf("4WD") !== -1 ? "4WD" : model.indexOf("2WD") !== -1 ? "2WD" : "";
     if (!trans) trans = model.indexOf("AMT") !== -1 ? "AMT" : / AT\b|AUTO/.test(model) ? "AT" : "Manual";
   }
-  return { st: st, groups: groups, findings: findings, drive: drive, trans: trans, pending: pending, submitted: st.inspection && st.inspection.status === "Submitted" };
+  return { st: st, groups: groups, findings: findings, drive: drive, trans: trans, pending: pending, cfg: cfg, cfgPre: cfgPre, submitted: st.inspection && st.inspection.status === "Submitted" };
 }
 
 function inspApplies(p, drive, trans) {
@@ -5124,6 +5152,7 @@ async function renderInspection() {
   h += '<div class="wb-seg" style="margin-top:10px">' + ["2WD", "4WD"].map(d => '<button class="' + (L.drive === d ? "on" : "") + '"' + lock + ' onclick="inspSetType(\'drive\',\'' + d + '\')">' + d + '</button>').join("") + '</div>' +
     '<div class="wb-seg">' + ["Manual", "AT", "AMT"].map(t => '<button class="' + (L.trans === t ? "on" : "") + '"' + lock + ' onclick="inspSetType(\'transmission\',\'' + t + '\')">' + t + '</button>').join("") + '</div>';
   if (!L.drive || !L.trans) h += '<div class="wb-warn">Choose drive and transmission first - some check points depend on them.</div>';
+  h += inspConfigHtml(L, lock);
   h += '<div class="task-count-text">' + done + '/' + groups.length + ' groups · ' + L.findings.length + ' problem(s) · walk-around ' + walkDone + '/' + inspPack.walkShots.length + '</div>' +
     '<div class="insp-bar"><div style="width:' + Math.round(100 * (done + walkDone) / Math.max(1, groups.length + inspPack.walkShots.length)) + '%"></div></div>';
 
@@ -5152,6 +5181,30 @@ async function renderInspection() {
   if (!L.submitted && inspPack.canSubmit) h += '<div class="alert" id="alert-insp-submit" style="white-space:pre-line"></div><button class="btn btn-primary" onclick="inspSubmit()">Submit inspection</button>';
   document.getElementById("insp-body").innerHTML = h;
   inspRenderUploadBtn();
+}
+
+// ---- machine configuration (Master > Config Fields): decides which parts fit ----
+let inspCfgOpen = null;
+function inspConfigHtml(L, lock) {
+  const cf = inspPack.configFields || [];
+  if (!cf.length) return "";
+  const set = cf.filter(f => L.cfg[f.name] && !L.cfgPre[f.name]).length;
+  const open = inspCfgOpen !== null ? inspCfgOpen : set < cf.length;
+  let h = '<div class="card insp-cfg"><div class="im-head" onclick="inspCfgOpen=' + (open ? 'false' : 'true') + ';renderInspection()"><div><b>\u2699 Machine configuration</b> <span class="' + (set === cf.length ? 'im-ok' : 'wb-cant') + '">' + set + '/' + cf.length + '</span>' +
+    '<div class="wb-muted">' + (set === cf.length ? cf.map(f => escHtml(L.cfg[f.name])).join(' \u00B7 ') : 'Needed before submit - it decides which parts fit') + '</div></div><div class="wb-muted">' + (open ? '\u25B2' : '\u25BC') + '</div></div>';
+  if (open) cf.forEach(f => {
+    const v = L.cfg[f.name] || "", pre = L.cfgPre[f.name];
+    h += '<div class="sr-l" style="margin-top:8px">' + escHtml(f.name) + (pre ? ' <span class="im-tag">from old details - tap to confirm</span>' : '') + '</div><div class="wb-seg cfg-seg">' +
+      f.options.map(o => '<button class="' + (v === o ? (pre ? "pre" : "on") : "") + '"' + lock + ' onclick="inspSetConfig(' + escAttr(JSON.stringify(f.name)) + ',' + escAttr(JSON.stringify(o)) + ')">' + escHtml(o) + '</button>').join("") + '</div>';
+  });
+  return h + '</div>';
+}
+function inspSetConfig(field, val) {
+  const a = { clientId: wbNewId(), machine: inspMachine, config: {} };
+  a.config[field] = val;
+  const q = inspQ(); q.push(a); inspSaveQ(q);
+  renderInspection();
+  inspUploadAll(true);
 }
 
 function inspSetType(field, val) {
@@ -5264,7 +5317,9 @@ async function inspUploadAnswers(quiet) {
       const drive = mine.filter(a => a.drive).map(a => a.drive).pop() || "";
       const trans = mine.filter(a => a.transmission).map(a => a.transmission).pop() || "";
       const groups = mine.filter(a => a.group);
-      const data = await callApi("syncInspection", { machine: mn, drive: drive, transmission: trans, groups: groups });
+      const config = {};
+      mine.filter(a => a.config).forEach(a => Object.assign(config, a.config));
+      const data = await callApi("syncInspection", { machine: mn, drive: drive, transmission: trans, groups: groups, config: config });
       if (!data.success) { if (!quiet) showAlert(document.getElementById("alert-insp"), "error", data.error || "Upload failed."); continue; }
       const sent = {};
       mine.forEach(a => sent[a.clientId] = true);
@@ -5462,7 +5517,12 @@ async function estSend(approve) {
   try {
     const data = await callApi("saveEstimate", { machine: estMachine, changes: Object.values(estDraft()), approve: approve });
     if (data.success || data.saved) { estSaveDraft({}); }
-    if (data.success) { estCur = data; pcacheSave("est_" + estMachine, data); renderEstimate(); showToast(approve ? "Estimate approved." : "Saved."); estList = null; loadNotifications(true); }
+    if (data.success) {
+      estCur = data; pcacheSave("est_" + estMachine, data); renderEstimate();
+      const pc = data.partsCheck;
+      showToast(approve ? "Estimate approved." + (pc ? " Parts checked: " + pc.checked + (pc.short ? ", " + pc.short + " short - parts room alerted." : ", all in stock.") : "") : "Saved.");
+      estList = null; loadNotifications(true);
+    }
     else {
       const msg = data.error || "Could not save.";
       if (data.saved) { await openEstimate(estMachine); }
@@ -5655,7 +5715,7 @@ function imProbList() {
       (all.length > 40 ? '<div class="wb-muted">Type more words to see fewer…</div>' : '') : '<div class="wb-muted">Nothing found. Try another word.</div>');
     const np = (imPack.reqs || []).filter(r => r.kind === "New problem" && hit(r.problem + " " + r.section));
     if (np.length) h += '<div class="wb-section">New problems typed by others (waiting for Admin)</div>' + np.map(r =>
-      '<div class="im-opt" onclick="imNewProbStep(' + escHtml(JSON.stringify(r.problem)) + ',' + escHtml(JSON.stringify(r.section)) + ')"><b>' + escHtml(r.problem) + '</b> <span class="im-tag">new</span><div class="wb-muted">' + escHtml(r.section) + ' \u203A</div></div>').join("");
+      '<div class="im-opt" onclick="imNewProbStep(' + escAttr(JSON.stringify(r.problem)) + ',' + escAttr(JSON.stringify(r.section)) + ')"><b>' + escHtml(r.problem) + '</b> <span class="im-tag">new</span><div class="wb-muted">' + escHtml(r.section) + ' \u203A</div></div>').join("");
   } else {
     h += '<div class="wb-muted" style="margin:8px 0">' + (mine.length ? 'Not in the list? ' : 'This machine has no inspection problems yet. ') + 'Type to search all problems. A problem not in the inspection is added as "Found later".</div>';
   }
@@ -5707,7 +5767,7 @@ function imSolList() {
     '<div class="wb-muted">' + escHtml(s.level) + (s.def ? ' · default' : '') + '</div></div>').join("") : '<div class="wb-muted">None' + (words.length ? ' matching your search' : '') + '.</div>');
   const reqs = (imPack.reqs || []).filter(r => (ctx.issue ? r.issue === ctx.issue : (r.kind === "New problem" && r.problem.toLowerCase() === ctx.newProblem.text.toLowerCase())) && hit(r.job));
   if (reqs.length) h += '<div class="wb-section">Typed by others (waiting for Admin)</div>' + reqs.map(r =>
-    '<div class="im-opt" onclick="imPickText(' + escHtml(JSON.stringify(r.job)).replace(/'/g, "&#39;") + ')"><b>' + escHtml(r.job) + '</b> <span class="im-tag">new</span></div>').join("");
+    '<div class="im-opt" onclick="imPickText(' + escAttr(JSON.stringify(r.job)).replace(/'/g, "&#39;") + ')"><b>' + escHtml(r.job) + '</b> <span class="im-tag">new</span></div>').join("");
   if (words.length) {
     const seen = {};
     own.forEach(s => { seen[s.job.toLowerCase()] = true; });
@@ -5798,7 +5858,7 @@ function renderSolutionReview() {
       (r.parts.length ? '<div class="wb-muted">Parts: ' + r.parts.slice(0, 6).map(x => escHtml(x.item) + ' (' + escHtml(x.mn) + ')').join(", ") + (r.parts.length > 6 ? ' …' : '') + '</div>' : '');
     if (p.canResolve && r.kind === "New problem" && !r.issue) { h += srNewProblemHtml(r) + '</div>'; return; }
     if (p.canResolve) {
-      h += '<label class="sr-l">Solution (job work)</label><input id="sr-job-' + r.id + '" value="' + escHtml(r.job) + '">' +
+      h += '<label class="sr-l">Solution (job work)</label><input id="sr-job-' + r.id + '" value="' + escAttr(r.job) + '">' +
         '<div class="sr-row"><div><label class="sr-l">Type</label><select id="sr-type-' + r.id + '">' + p.types.map(t => '<option' + (r.basedOn && r.basedOn.type === t ? ' selected' : '') + '>' + escHtml(t) + '</option>').join("") + '</select></div>' +
         '<div><label class="sr-l">Level</label><select id="sr-lvl-' + r.id + '"><option value="1">1 - first try</option><option value="2">2 - if 1 fails</option><option value="3">3 - last</option></select></div></div>' +
         '<div class="sr-row"><div><label class="sr-l">Job group</label><select id="sr-grp-' + r.id + '"><option value="">(same as copied)</option>' + p.groups.map(g => '<option>' + escHtml(g) + '</option>').join("") + '</select></div>' +
@@ -5825,12 +5885,12 @@ function srNewProblemHtml(r) {
   const p = srPack, secs = Object.keys(p.sections || {}).sort();
   const sel = secs.indexOf(r.section) !== -1 ? r.section : "";
   return '<div class="wb-warn" style="margin:6px 0">New problem - not in the Master yet</div>' +
-    '<label class="sr-l">Problem</label><input id="sr-prob-' + r.id + '" value="' + escHtml(r.problem) + '">' +
+    '<label class="sr-l">Problem</label><input id="sr-prob-' + r.id + '" value="' + escAttr(r.problem) + '">' +
     '<div class="sr-row"><div><label class="sr-l">Section</label><select id="sr-sec-' + r.id + '" onchange="srFillGroups(\'' + r.id + '\')">' +
     secs.map(x => '<option' + (x === sel ? ' selected' : '') + '>' + escHtml(x) + '</option>').join("") + '</select></div>' +
     '<div><label class="sr-l">Priority</label><select id="sr-prio-' + r.id + '"><option>A</option><option selected>B</option><option>C</option></select></div></div>' +
     '<label class="sr-l">Check group (where it shows in the inspection)</label><select id="sr-cg-' + r.id + '"></select>' +
-    '<label class="sr-l">First solution (becomes the default, level 1A)</label><input id="sr-job-' + r.id + '" value="' + escHtml(r.job) + '">' +
+    '<label class="sr-l">First solution (becomes the default, level 1A)</label><input id="sr-job-' + r.id + '" value="' + escAttr(r.job) + '">' +
     '<div class="sr-row"><div><label class="sr-l">Type</label><select id="sr-type-' + r.id + '">' + p.types.map(t => '<option' + (r.basedOn && r.basedOn.type === t ? ' selected' : '') + '>' + escHtml(t) + '</option>').join("") + '</select></div>' +
     '<div><label class="sr-l">Work hours</label><input id="sr-hrs-' + r.id + '" type="number" step="0.5" min="0" value="' + (r.basedOn ? r.basedOn.hours : "") + '"></div></div>' +
     '<div class="sr-row"><div><label class="sr-l">Job group</label><select id="sr-grp-' + r.id + '"><option value="">(same as copied)</option>' + p.groups.map(g => '<option>' + escHtml(g) + '</option>').join("") + '</select></div>' +
@@ -5923,8 +5983,8 @@ function renderLearning() {
       '<div class="est-totals"><div><span>Master</span><b>' + escHtml(s.master) + '</b></div><div><span>Real (average)</span><b class="lrn-real">' + escHtml(s.real) + '</b></div></div>';
     if (s.kind === "Parts") {
       h += '<div class="sr-row"><div><div class="sr-l">In the Master now</div>' + ((d.masterParts || []).map(x => '<div class="lrn-p">' + escHtml(x.cn) + ' × ' + x.qty + '</div>').join("") || '<div class="wb-muted">none</div>') + '</div>' +
-        '<div><div class="sr-l">Really used (tick to keep)</div>' + (d.realParts || []).map(x => '<label class="lrn-p"><input type="checkbox" data-lrn="' + s.id + '" value="' + escHtml(x.cn) + '" checked> ' + escHtml(x.cn) +
-        ' × <input class="lrn-q" data-lrnq="' + s.id + '" data-cn="' + escHtml(x.cn) + '" type="number" step="0.5" min="0" value="' + x.qty + '"><span class="wb-muted"> ' + x.used + '/' + x.of + ' machines · ~' + rs(x.unit) + '</span></label>').join("") + '</div></div>';
+        '<div><div class="sr-l">Really used (tick to keep)</div>' + (d.realParts || []).map(x => '<label class="lrn-p"><input type="checkbox" data-lrn="' + s.id + '" value="' + escAttr(x.cn) + '" checked> ' + escHtml(x.cn) +
+        ' × <input class="lrn-q" data-lrnq="' + s.id + '" data-cn="' + escAttr(x.cn) + '" type="number" step="0.5" min="0" value="' + x.qty + '"><span class="wb-muted"> ' + x.used + '/' + x.of + ' machines · ~' + rs(x.unit) + '</span></label>').join("") + '</div></div>';
       if ((d.rare || []).length) h += '<div class="wb-muted">Used on fewer machines (not added): ' + d.rare.map(escHtml).join(", ") + '</div>';
       if ((d.unmapped || []).length) h += '<div class="wb-warn">No common name in Parts Master (not added): ' + d.unmapped.slice(0, 8).map(escHtml).join(", ") + '</div>';
       h += '<div class="wb-muted">Machines: ' + (d.machines || []).map(escHtml).join(", ") + '</div>';
@@ -6039,14 +6099,26 @@ function jobsRender() {
   p.machines.forEach(m => {
     const js = jobsLocal(m);
     const open = js.filter(j => j.status === "Open").length, done = js.filter(j => j.status !== "Open").length;
+    const rf = jobsRfsLocal(m), rfd = rf.filter(r => r.done).length;
     h += '<div class="wb-inv" style="cursor:pointer" onclick="jobsOpenMachine(\'' + escHtml(m.machineNumber) + '\')"><div><b>' + escHtml(m.machineNumber) + '</b> <span class="wb-muted">' + escHtml(m.model || "") +
       (m.bay ? ' · ' + escHtml(m.bay) : '') + '</span><div class="wb-muted">' + (m.inspected ? '<span class="' + (open ? '' : 'im-ok') + '">' + done + '/' + js.length + ' closed</span>' + (open ? ' · ' + open + ' open' : ' ✔') : 'not inspected yet') +
-      (m.pdiDone ? ' · PDI done' : '') + '</div><div class="jobs-bar"><div style="width:' + (js.length ? Math.round(done * 100 / js.length) : 0) + '%"></div></div></div><div class="wb-muted">&rsaquo;</div></div>';
+      (rf.length ? ' · checklist ' + rfd + '/' + rf.length : '') + (m.pdiDone ? ' · PDI done' : '') + '</div><div class="jobs-bar"><div style="width:' + (js.length ? Math.round(done * 100 / js.length) : 0) + '%"></div></div></div><div class="wb-muted">&rsaquo;</div></div>';
   });
   document.getElementById("jobs-body").innerHTML = h;
 }
 
 function jobsOpenMachine(mn) { jobsMachine = mn; jobsRender(); }
+function jobsRfsLocal(m) {
+  const q = jobsQ().filter(a => a.machine === m.machineNumber && a.kind === "rfs");
+  return (m.rfs || []).map(r => { const a = q.filter(x => x.item === r.item).pop(); return a ? Object.assign({}, r, { done: a.done, waiting: true }) : r; });
+}
+function jobsRfsToggle(item) {
+  const m = jobsPack.machines.find(x => x.machineNumber === jobsMachine);
+  const cur = jobsRfsLocal(m).find(r => r.item === item);
+  const q = jobsQ().filter(a => !(a.machine === jobsMachine && a.kind === "rfs" && a.item === item));
+  q.push({ clientId: wbNewId(), machine: jobsMachine, kind: "rfs", item: item, done: !(cur && cur.done) });
+  jobsSaveQ(q); jobsRender(); jobsUpload(true);
+}
 
 function jobsRenderMachine() {
   const m = jobsPack.machines.find(x => x.machineNumber === jobsMachine);
@@ -6056,6 +6128,13 @@ function jobsRenderMachine() {
   let h = '<button class="btn btn-outline wb-small" onclick="jobsMachine=null;jobsRender()">← All machines</button>' +
     '<h3 style="margin:8px 0 0">' + escHtml(m.machineNumber) + ' <span class="wb-muted">' + escHtml(m.model || "") + (m.bay ? ' · ' + escHtml(m.bay) : '') + '</span></h3>' +
     '<div class="wb-muted">' + (js.length - open) + ' of ' + js.length + ' closed' + (open ? '' : ' — ready for PDI') + '</div>';
+  const rfs = jobsRfsLocal(m);
+  if (rfs.length) {
+    const rd = rfs.filter(r => r.done).length;
+    h += '<div class="wb-section">RFS checklist (' + rd + '/' + rfs.length + ')' + (rd < rfs.length ? ' - needed before PDI' : ' \u2714') + '</div><div class="card" style="padding:4px 12px">' +
+      rfs.map(r => '<div class="rfs-row ' + (r.done ? 'on' : '') + '"' + (jobsPack.canClose ? ' onclick="jobsRfsToggle(' + escAttr(JSON.stringify(r.item)) + ')"' : '') + '><div class="rfs-box">' + (r.done ? '\u2714' : '') + '</div><div style="flex:1">' +
+        escHtml(r.item) + '</div><div class="wb-muted" style="font-size:11px">' + (r.waiting ? 'waiting' : escHtml(r.by || '')) + '</div></div>').join("") + '</div>';
+  }
   if (!m.inspected) h += '<div class="notif-empty">This machine has no inspection yet, so there are no jobs.</div>';
   let sec = "";
   js.sort((a, b) => (a.status === "Open" ? 0 : 1) - (b.status === "Open" ? 0 : 1) || (a.section < b.section ? -1 : a.section > b.section ? 1 : 0)).forEach(j => {
@@ -6215,6 +6294,56 @@ async function imRemind() {
     if (data.success) { imPack.returns = data.returns; renderItemMatching(); showToast("Parts room reminded. Also call them to confirm."); }
     else showAlert(document.getElementById("alert-im"), "error", data.error || "Could not send.");
   } catch (e) { showAlert(document.getElementById("alert-im"), "error", "No connection."); }
+}
+
+
+// ============================================================
+// PARTS NEEDED (parts room) - parts the approved jobs will need, short in Zoho stock
+// ============================================================
+let pnPack = null;
+async function openPartsNeeded(force) {
+  const al = document.getElementById("alert-pn");
+  if (!pnPack) document.getElementById("pn-body").innerHTML = '<div class="notif-empty">Checking Zoho stock...</div>';
+  try {
+    const data = await callApi("getPartsAlerts", { force: !!force });
+    if (!data.success) { showAlert(al, "error", data.error || "Could not load."); return; }
+    pnPack = data; hideAlert(al); renderPartsNeeded();
+  } catch (e) { showAlert(al, "error", "No connection."); }
+}
+function renderPartsNeeded() {
+  const p = pnPack;
+  let h = '<div class="wb-muted">When an estimate is approved, the app checks the parts each job is likely to need (same job + same machine configuration before) against Zoho stock. These are short. When Zoho stock is enough, they close by themselves.</div>';
+  if (!p.open.length) h += '<div class="notif-empty">✅ No part is short for the approved jobs.</div>';
+  const byMn = {};
+  p.open.forEach(a => { (byMn[a.mn] = byMn[a.mn] || []).push(a); });
+  Object.keys(byMn).forEach(mn => {
+    h += '<div class="wb-section">' + escHtml(mn) + ' (' + byMn[mn].length + ')</div>';
+    byMn[mn].forEach(a => {
+      h += '<div class="card sr-card' + (a.status === "Open" ? ' pr-late' : '') + '"><div><b>' + escHtml(a.part) + '</b>' + (a.kind === "Common name" ? ' <span class="im-tag">common name</span>' : '') + '</div>' +
+        '<div>Need ' + a.qty + ' · <span class="' + (a.stock < a.qty ? 'wb-cant' : 'im-ok') + '">in stock ' + a.stock + '</span>' + (a.status === "Ordered" ? ' · 🚚 ordered' + (a.expected ? ', expected ' + escHtml(a.expected) : '') : '') + '</div>' +
+        '<div class="wb-muted">' + escHtml(a.problem) + ' → ' + escHtml(a.job) + '</div>' +
+        '<div class="wb-muted" style="font-size:11px">' + escHtml(a.basis) + (a.key ? ' · ' + escHtml(a.key) : '') + '</div>';
+      if (p.canDecide) h += '<div class="sr-row"><div><button class="btn btn-outline" onclick="pnDecide(\'' + a.id + '\',\'ordered\')">🚚 Ordered</button></div>' +
+        '<div><button class="btn btn-success" onclick="pnDecide(\'' + a.id + '\',\'issued\')">✔ Issued</button></div></div>' +
+        '<a href="#" class="wb-muted" onclick="pnDecide(\'' + a.id + '\',\'notNeeded\');return false">not needed for this machine</a>';
+      h += '</div>';
+    });
+  });
+  if (p.done.length) h += '<div class="wb-section">Recently closed</div>' + p.done.map(a => '<div class="wb-inv"><div><b>' + escHtml(a.part) + '</b> <span class="wb-muted">' + escHtml(a.mn) + '</span>' +
+    '<div class="wb-muted">' + escHtml(a.status) + (a.prBy ? ' by ' + escHtml(a.prBy) : '') + (a.note ? ': ' + escHtml(a.note) : '') + '</div></div></div>').join("");
+  document.getElementById("pn-body").innerHTML = h;
+}
+async function pnDecide(id, decision) {
+  const body = { id: id, decision: decision };
+  if (decision === "ordered") { const e = prompt("Expected date (e.g. 18 Dec)", ""); if (e === null) return; body.expected = e; }
+  if (decision === "notNeeded") { const n = prompt("Why not needed? (e.g. different part fits this machine)"); if (!n || n.trim().length < 3) return; body.note = n.trim(); }
+  showBusyOverlay();
+  try {
+    const data = await callApi("decidePartsAlert", body);
+    if (!data.success) { showAlert(document.getElementById("alert-pn"), "error", data.error || "Could not save."); return; }
+    pnPack = data; renderPartsNeeded(); showToast("Saved."); loadNotifications(true);
+  } catch (e) { showAlert(document.getElementById("alert-pn"), "error", "No connection."); }
+  finally { hideBusyOverlay(); }
 }
 
 
