@@ -1430,6 +1430,10 @@ function renderHome() {
   document.getElementById("home-role").textContent = currentModules.length + " module(s) available";
   const grid = document.getElementById("module-grid");
   grid.innerHTML = "";
+  // modules taken out of the app (the server also refuses them)
+  const REMOVED = ["Machine Dashboard", "Add Machine Details", "PDI Viewer", "Audit", "Upload Invoices", "Invoice Status", "Zoho Sync",
+    "Machine Movement Overview", "Machine Movement", "Machine PDI"];
+  currentModules = currentModules.filter(m => REMOVED.indexOf(m) === -1);
   currentModules.forEach(mod => {
     const meta = MODULE_META[mod] || { icon: "&#128196;", desc: "" };
     const div = document.createElement("div");
