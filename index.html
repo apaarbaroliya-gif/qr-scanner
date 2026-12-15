@@ -5530,6 +5530,10 @@ function imSolText(id) {
 }
 function imChoiceText(ch) {
   if (!ch) return "";
+  if (ch.type === "Job" && ch.newProblem) {
+    const s = imSol(ch.solutionId);
+    return ch.newProblem + " (new) \u2192 " + (ch.newJob || (s ? s.job : "?")) + " - Admin will check";
+  }
   if (ch.type === "Job") {
     const s = imSol(ch.solutionId), p = imProb(ch.issueId || (s && s.issue));
     const prob = p ? p.problem : (s ? s.problem : "?");
@@ -5606,6 +5610,11 @@ function imPickSheet(lineId) {
     '<div class="im-step">Step 1 of 2: which <b>problem</b> was this part for?</div>' +
     '<input id="im-q" class="im-q" placeholder="Search problem, e.g. fuel leak, hub play, seal" oninput="imProbList()" autocomplete="off">' +
     '<div id="im-opts"></div>' +
+    '<div class="wb-section">Problem not in the list?</div>' +
+    '<input id="im-np" placeholder="Type the new problem, e.g. Cabin mounting loose" autocomplete="off">' +
+    '<div class="im-new"><select id="im-ns"><option value="">Section\u2026</option>' + (imPack.sections || []).map(x => '<option>' + escHtml(x) + '</option>').join("") +
+    '</select><button class="btn btn-outline wb-small" onclick="imNewProbNext()">Next \u203A</button></div>' +
+    '<div class="wb-muted">A new problem is sent to Admin to check and add to the Master.</div>' +
     '<div class="wb-section">Other</div>' +
     '<div class="im-opt" onclick="imPickOther(\'Not for this machine\')">↪ Not for this machine…</div>' +
     '<div class="im-opt" onclick="imPickOther(\'Returned to store\')">↩ Returned to store</div>' +
@@ -5644,6 +5653,9 @@ function imProbList() {
     const all = (imStatic().allProbs || []).filter(p => !shown[p.issue] && hit(p.problem + " " + p.section));
     h += '<div class="wb-section">All problems (' + all.length + ')</div>' + (all.length ? all.slice(0, 40).map(p => imProbHtml(p, "")).join("") +
       (all.length > 40 ? '<div class="wb-muted">Type more words to see fewer…</div>' : '') : '<div class="wb-muted">Nothing found. Try another word.</div>');
+    const np = (imPack.reqs || []).filter(r => r.kind === "New problem" && hit(r.problem + " " + r.section));
+    if (np.length) h += '<div class="wb-section">New problems typed by others (waiting for Admin)</div>' + np.map(r =>
+      '<div class="im-opt" onclick="imNewProbStep(' + escHtml(JSON.stringify(r.problem)) + ',' + escHtml(JSON.stringify(r.section)) + ')"><b>' + escHtml(r.problem) + '</b> <span class="im-tag">new</span><div class="wb-muted">' + escHtml(r.section) + ' \u203A</div></div>').join("");
   } else {
     h += '<div class="wb-muted" style="margin:8px 0">' + (mine.length ? 'Not in the list? ' : 'This machine has no inspection problems yet. ') + 'Type to search all problems. A problem not in the inspection is added as "Found later".</div>';
   }
@@ -5654,56 +5666,72 @@ function imProbHtml(p, tag) {
     '<div class="wb-muted">' + escHtml(p.section) + ' ›</div></div>';
 }
 
+function imNewProbNext() {
+  const t = (document.getElementById("im-np").value || "").replace(/\s+/g, " ").trim();
+  const sec = document.getElementById("im-ns").value;
+  if (t.length < 4) { document.getElementById("im-np").focus(); return; }
+  if (!sec) { showToast("Pick the section of the new problem."); document.getElementById("im-ns").focus(); return; }
+  imNewProbStep(t, sec);
+}
+function imNewProbStep(text, section) {
+  if (!wbSheetCtx) return;
+  wbSheetCtx.newProblem = { text: text, section: section };
+  imSolSheet(null);
+}
 function imSolSheet(issue) {
   const lineId = wbSheetCtx && wbSheetCtx.im; if (!lineId) return;
   wbSheetCtx.issue = issue;
-  const f = imFind(lineId), p = imProb(issue) || { problem: issue, section: "" };
-  document.getElementById("wb-sheet-body").innerHTML = '<h3>' + escHtml(p.problem) + '</h3><div class="wb-muted">' + escHtml(p.section) + ' · part: ' + escHtml(f.l.item) + '</div>' +
+  if (issue) wbSheetCtx.newProblem = null;
+  const np = wbSheetCtx.newProblem;
+  const f = imFind(lineId), p = issue ? (imProb(issue) || { problem: issue, section: "" }) : { problem: np.text, section: np.section };
+  document.getElementById("wb-sheet-body").innerHTML = '<h3>' + escHtml(p.problem) + (np ? ' <span class="im-tag">new problem</span>' : '') + '</h3><div class="wb-muted">' + escHtml(p.section) + ' \u00B7 part: ' + escHtml(f.l.item) + '</div>' +
     '<div class="im-step">Step 2 of 2: what was <b>done</b> to fix it?</div>' +
     '<input id="im-q2" class="im-q" placeholder="Search any solution, e.g. banjo washer, hose, bearing" oninput="imSolList()" autocomplete="off">' +
     '<div id="im-opts2"></div>' +
     '<div class="wb-section">Not in the list?</div>' +
     '<div class="im-new"><input id="im-new" placeholder="Type the new solution, e.g. Banjo washer change" autocomplete="off"><button class="btn btn-outline wb-small" onclick="imPickNew()">Use</button></div>' +
-    '<div class="wb-muted">A new solution is sent to Admin to check and add to the Master.</div>' +
-    '<button class="btn btn-outline" onclick="imPickSheet(\'' + lineId + '\')">← Back to problems</button>';
+    '<div class="wb-muted">A new ' + (np ? 'problem and solution are' : 'solution is') + ' sent to Admin to check and add to the Master.</div>' +
+    '<button class="btn btn-outline" onclick="imPickSheet(\'' + lineId + '\')">\u2190 Back to problems</button>';
   imSolList();
 }
-
 function imSolList() {
-  const ctx = wbSheetCtx; if (!ctx || !ctx.issue) return;
+  const ctx = wbSheetCtx; if (!ctx || (!ctx.issue && !ctx.newProblem)) return;
   const f = imFind(ctx.im);
   const words = imWords("im-q2");
   const hit = txt => imHit(words, txt);
   const tagOf = {};
   f.m.sols.forEach(x => { if (x.from !== "Other way to fix") tagOf[x.sol] = x.from; });
-  const own = (imStatic().allSols || []).filter(s => s.issue === ctx.issue && hit(s.job + " " + s.level));
-  let h = '<div class="wb-section">Ways to fix this problem (Master)</div>' + (own.length ? own.map(s =>
+  const own = ctx.issue ? (imStatic().allSols || []).filter(s => s.issue === ctx.issue && hit(s.job + " " + s.level)) : [];
+  let h = ctx.newProblem ? '' : '<div class="wb-section">Ways to fix this problem (Master)</div>' + (own.length ? own.map(s =>
     '<div class="im-opt" onclick="imPickSol(\'' + ctx.issue + '\',\'' + s.sol + '\')"><b>' + escHtml(s.job) + '</b>' + (tagOf[s.sol] ? ' <span class="im-tag">' + escHtml(tagOf[s.sol]) + '</span>' : '') +
     '<div class="wb-muted">' + escHtml(s.level) + (s.def ? ' · default' : '') + '</div></div>').join("") : '<div class="wb-muted">None' + (words.length ? ' matching your search' : '') + '.</div>');
-  const reqs = (imPack.reqs || []).filter(r => r.issue === ctx.issue && hit(r.job));
+  const reqs = (imPack.reqs || []).filter(r => (ctx.issue ? r.issue === ctx.issue : (r.kind === "New problem" && r.problem.toLowerCase() === ctx.newProblem.text.toLowerCase())) && hit(r.job));
   if (reqs.length) h += '<div class="wb-section">Typed by others (waiting for Admin)</div>' + reqs.map(r =>
     '<div class="im-opt" onclick="imPickText(' + escHtml(JSON.stringify(r.job)).replace(/'/g, "&#39;") + ')"><b>' + escHtml(r.job) + '</b> <span class="im-tag">new</span></div>').join("");
   if (words.length) {
     const seen = {};
     own.forEach(s => { seen[s.job.toLowerCase()] = true; });
-    const others = (imStatic().allSols || []).filter(s => s.issue !== ctx.issue && hit(s.job) && !seen[s.job.toLowerCase()] && (seen[s.job.toLowerCase()] = true));
+    const others = (imStatic().allSols || []).filter(s => (!ctx.issue || s.issue !== ctx.issue) && hit(s.job) && !seen[s.job.toLowerCase()] && (seen[s.job.toLowerCase()] = true));
     h += '<div class="wb-section">Solutions used for other problems (' + others.length + ')</div>' + (others.length ? others.slice(0, 30).map(s =>
       '<div class="im-opt" onclick="imPickSol(\'' + ctx.issue + '\',\'' + s.sol + '\')"><b>' + escHtml(s.job) + '</b><div class="wb-muted">used for: ' + escHtml(s.problem) + '</div></div>').join("") +
       (others.length > 30 ? '<div class="wb-muted">Type more words to see fewer…</div>' : '') : '<div class="wb-muted">Nothing found - type it below as a new solution.</div>');
   } else {
-    h += '<div class="wb-muted" style="margin:8px 0">The same solution can be used for many problems: type in the search box to find solutions used for other problems.</div>';
+    h += '<div class="wb-muted" style="margin:8px 0">' + (ctx.newProblem ? 'Type in the search box to find a solution already in the Master, or type a new one below.' : 'The same solution can be used for many problems: type in the search box to find solutions used for other problems.') + '</div>';
   }
   document.getElementById("im-opts2").innerHTML = h;
 }
 
 function imPickSol(issue, solId) {
-  const lineId = wbSheetCtx && wbSheetCtx.im; wbCloseSheet();
-  if (lineId) imSet(lineId, { type: "Job", issueId: issue, solutionId: solId });
+  const ctx = wbSheetCtx || {}; const lineId = ctx.im, np = ctx.newProblem; wbCloseSheet();
+  if (!lineId) return;
+  if (np && (!issue || issue === "null")) imSet(lineId, { type: "Job", newProblem: np.text, section: np.section, solutionId: solId });
+  else imSet(lineId, { type: "Job", issueId: issue, solutionId: solId });
 }
 function imPickText(text) {
   const ctx = wbSheetCtx; if (!ctx) return;
-  const lineId = ctx.im, issue = ctx.issue; wbCloseSheet();
-  imSet(lineId, { type: "Job", issueId: issue, newJob: text });
+  const lineId = ctx.im, issue = ctx.issue, np = ctx.newProblem; wbCloseSheet();
+  if (np && !issue) imSet(lineId, { type: "Job", newProblem: np.text, section: np.section, newJob: text });
+  else imSet(lineId, { type: "Job", issueId: issue, newJob: text });
 }
 function imPickNew() {
   const t = (document.getElementById("im-new").value || "").replace(/\s+/g, " ").trim();
@@ -5768,6 +5796,7 @@ function renderSolutionReview() {
       '<div>→ <b>' + escHtml(r.job) + '</b></div>' +
       (r.basedOn ? '<div class="wb-muted">copied from ' + escHtml(r.basedOn.id) + ' (' + escHtml(r.basedOn.job) + ')</div>' : '') +
       (r.parts.length ? '<div class="wb-muted">Parts: ' + r.parts.slice(0, 6).map(x => escHtml(x.item) + ' (' + escHtml(x.mn) + ')').join(", ") + (r.parts.length > 6 ? ' …' : '') + '</div>' : '');
+    if (p.canResolve && r.kind === "New problem" && !r.issue) { h += srNewProblemHtml(r) + '</div>'; return; }
     if (p.canResolve) {
       h += '<label class="sr-l">Solution (job work)</label><input id="sr-job-' + r.id + '" value="' + escHtml(r.job) + '">' +
         '<div class="sr-row"><div><label class="sr-l">Type</label><select id="sr-type-' + r.id + '">' + p.types.map(t => '<option' + (r.basedOn && r.basedOn.type === t ? ' selected' : '') + '>' + escHtml(t) + '</option>').join("") + '</select></div>' +
@@ -5788,6 +5817,63 @@ function renderSolutionReview() {
       '<div class="wb-muted">' + escHtml(r.status) + ' · ' + escHtml(r.finalSol) + ' · ' + escHtml(r.doneBy) + '</div></div></div>').join("");
   }
   document.getElementById("sr-body").innerHTML = h;
+  p.waiting.forEach(r => { if (r.kind === "New problem" && !r.issue && document.getElementById("sr-sec-" + r.id)) srFillGroups(r.id); });
+}
+
+// ---- new problem: add to Issue Master, or map to an existing problem ----
+function srNewProblemHtml(r) {
+  const p = srPack, secs = Object.keys(p.sections || {}).sort();
+  const sel = secs.indexOf(r.section) !== -1 ? r.section : "";
+  return '<div class="wb-warn" style="margin:6px 0">New problem - not in the Master yet</div>' +
+    '<label class="sr-l">Problem</label><input id="sr-prob-' + r.id + '" value="' + escHtml(r.problem) + '">' +
+    '<div class="sr-row"><div><label class="sr-l">Section</label><select id="sr-sec-' + r.id + '" onchange="srFillGroups(\'' + r.id + '\')">' +
+    secs.map(x => '<option' + (x === sel ? ' selected' : '') + '>' + escHtml(x) + '</option>').join("") + '</select></div>' +
+    '<div><label class="sr-l">Priority</label><select id="sr-prio-' + r.id + '"><option>A</option><option selected>B</option><option>C</option></select></div></div>' +
+    '<label class="sr-l">Check group (where it shows in the inspection)</label><select id="sr-cg-' + r.id + '"></select>' +
+    '<label class="sr-l">First solution (becomes the default, level 1A)</label><input id="sr-job-' + r.id + '" value="' + escHtml(r.job) + '">' +
+    '<div class="sr-row"><div><label class="sr-l">Type</label><select id="sr-type-' + r.id + '">' + p.types.map(t => '<option' + (r.basedOn && r.basedOn.type === t ? ' selected' : '') + '>' + escHtml(t) + '</option>').join("") + '</select></div>' +
+    '<div><label class="sr-l">Work hours</label><input id="sr-hrs-' + r.id + '" type="number" step="0.5" min="0" value="' + (r.basedOn ? r.basedOn.hours : "") + '"></div></div>' +
+    '<div class="sr-row"><div><label class="sr-l">Job group</label><select id="sr-grp-' + r.id + '"><option value="">(same as copied)</option>' + p.groups.map(g => '<option>' + escHtml(g) + '</option>').join("") + '</select></div>' +
+    '<div><label class="sr-l">Outside cost (Rs)</label><input id="sr-out-' + r.id + '" type="number" min="0" value="' + (r.basedOn && r.basedOn.outside ? r.basedOn.outside : "") + '"></div></div>' +
+    '<label class="sr-l">Note (optional)</label><input id="sr-note-' + r.id + '">' +
+    '<button class="btn btn-success" onclick="srAddProblem(\'' + r.id + '\')">Add problem + solution to Master</button>' +
+    '<label class="sr-l">\u2026or it is the same as an existing problem</label><input id="sr-pq-' + r.id + '" placeholder="Search existing problems" oninput="srProbSearch(\'' + r.id + '\')" autocomplete="off">' +
+    '<div id="sr-pl-' + r.id + '"></div>';
+}
+function srFillGroups(id) {
+  const sec = document.getElementById("sr-sec-" + id).value;
+  const gs = (srPack.sections || {})[sec] || [];
+  document.getElementById("sr-cg-" + id).innerHTML = gs.map(g => '<option>' + escHtml(g.group) + '</option>').join("") || '<option value="">(no check group)</option>';
+}
+function srProbSearch(id) {
+  const words = (document.getElementById("sr-pq-" + id).value || "").toLowerCase().split(/\s+/).filter(String);
+  const el = document.getElementById("sr-pl-" + id);
+  if (!words.length) { el.innerHTML = ""; return; }
+  const hits = (srPack.probs || []).filter(x => imHit(words, x.problem + " " + x.section)).slice(0, 15);
+  el.innerHTML = hits.map(x => '<div class="im-opt" onclick="srSameProblem(\'' + id + '\',\'' + x.issue + '\')"><b>' + escHtml(x.problem) + '</b><div class="wb-muted">' + escHtml(x.section) + ' \u00B7 ' + escHtml(x.issue) + '</div></div>').join("") ||
+    '<div class="wb-muted">Nothing found.</div>';
+}
+async function srSameProblem(id, issue) {
+  const x = (srPack.probs || []).find(p => p.issue === issue);
+  if (!confirm('Same as "' + (x ? x.problem : issue) + '"? Then check the solution.')) return;
+  await srSend({ id: id, decision: "sameProblem", issueId: issue }, "Problem mapped.");
+}
+async function srAddProblem(id) {
+  const v = k => { const el = document.getElementById("sr-" + k + "-" + id); return el ? el.value : ""; };
+  const body = { id: id, decision: "addProblem", problem: v("prob"), section: v("sec"), group: v("cg"), prio: v("prio"), job: v("job"), type: v("type"),
+    jobGroup: v("grp"), hours: v("hrs"), outside: v("out"), note: v("note") };
+  if (!confirm('Add problem "' + body.problem + '" (' + body.section + ') with solution "' + body.job + '" to the Master?')) return;
+  await srSend(body, "Added to the Master.");
+}
+async function srSend(body, okText) {
+  showBusyOverlay();
+  try {
+    const data = await callApi("resolveSolutionRequest", body);
+    if (!data.success) { showAlert(document.getElementById("alert-sr"), "error", data.error || "Could not save."); return; }
+    srPack = data; renderSolutionReview(); hideAlert(document.getElementById("alert-sr"));
+    showToast(okText + (data.saved && data.saved.solutionId ? " (" + data.saved.solutionId + ")" : "")); loadNotifications(true);
+  } catch (e) { showAlert(document.getElementById("alert-sr"), "error", "No connection."); }
+  finally { hideBusyOverlay(); }
 }
 
 async function srResolve(id, action) {
