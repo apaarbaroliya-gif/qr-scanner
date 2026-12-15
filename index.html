@@ -239,7 +239,11 @@
   .jobs-bar div { height: 100%; background: #4ade80; }
   .lrn-tabs { display:flex; gap: 6px; margin: 10px 0; }
   .st-run { border:2px solid #22c55e; border-radius: 12px; padding: 12px; margin-bottom: 10px; background: var(--card); }
-  .st-code { font-size: 26px; font-weight: 800; letter-spacing: 1px; color: #22c55e; }
+  .st-run.paused { border-color: #f59e0b; }
+  .st-done-row { display:flex; gap: 6px; margin-top: 6px; flex-wrap: wrap; }
+  .st-done-row .btn { width: auto !important; margin: 0 !important; font-size: 12px; padding: 6px 10px !important; }
+  .st-state { font-size: 12px; font-weight: 700; color: #22c55e; }
+  .st-run.paused .st-state { color: #f59e0b; }
   .st-run .sr-row { margin-top: 8px; }
   .st-run .btn, .st-next .btn { margin: 0 !important; }
   .st-next { display:flex; gap: 10px; align-items: flex-start; padding: 10px; border:1px solid var(--border); border-radius: 10px; margin: 6px 0; background: var(--card); }
@@ -281,6 +285,7 @@
   .rw-draft { display:flex; gap: 10px; align-items:center; padding: 8px 0; border-bottom: 1px solid var(--border); font-size: 14px; }
   .rw-draft img { width: 56px; height: 56px; object-fit: cover; border-radius: 8px; flex: none; }
   .rw-draft a { color: var(--muted); font-size: 18px; padding: 4px 8px; }
+  .im-by { font-size: 13px; margin: 2px 0 4px; color: var(--accent, #f5c518); }
   .rw-appr { display:flex; gap: 10px; align-items: flex-start; padding: 10px; border:1px solid var(--border); border-radius: 10px; margin: 6px 0; font-size: 14px; }
   .rw-appr input { width: 22px; height: 22px; margin: 0; flex: none; }
   .rw-appr a { color: var(--accent, #f5c518); }
@@ -1080,7 +1085,7 @@ const MODULE_META = {
   "Parts Return": { icon: "&#128230;", desc: "Parts room: confirm parts returned or sent to another machine" },
   "Parts Needed": { icon: "&#128722;", desc: "Parts the approved jobs will need that are short in stock" },
   "Parts Check": { icon: "&#128203;", desc: "Parts team: verify 20 parts a day - every field + photos" },
-  "Section Tasks": { icon: "&#9881;", desc: "Team leads: start / end your section's jobs, task code for the parts room" }
+  "Section Tasks": { icon: "&#9881;", desc: "Team leads: start, pause and end your section's jobs" }
 };
 
 // ============================================================
@@ -5912,10 +5917,11 @@ function renderItemMatching() {
       m.lines.forEach(l => {
         const ch = d[l.id];
         h += '<div class="im-line ' + (ch ? 'chosen' : (l.date < p.today ? 'late' : '')) + '"><div><b>' + escHtml(l.item) + '</b></div><div class="wb-muted">' + l.qty + ' \u00D7 \u00B7 ' + rs(l.amt) + ' \u00B7 ' + escHtml(l.order) + ' \u00B7 ' + escHtml(l.date) + '</div>' +
+          '<div class="im-by">\uD83D\uDC64 Taken by: <b>' + escHtml(l.by || 'not written in Zoho') + '</b></div>' +
           (l.rejected ? '<div class="wb-warn">Parts room rejected your return: ' + escHtml(l.rejected) + ' - match it again</div>' : '');
         if (p.canMatch) {
           if (ch) h += '<div class="im-pick done" onclick="imPickSheet(\'' + l.id + '\')">✔ ' + escHtml(imChoiceText(ch)) + '<span class="wb-muted"> · change</span></div>';
-          else h += '<div class="im-pick" onclick="imPickSheet(\'' + l.id + '\')">' + (l.suggest ? (l.task ? '\uD83D\uDD16 Task ' + escHtml(l.task) + ': ' : '⭐ Suggested: ') + escHtml(imSolText(l.suggest)) + '<span class="wb-muted"> · tap to choose</span>' : 'Choose problem → solution…') + '</div>';
+          else h += '<div class="im-pick" onclick="imPickSheet(\'' + l.id + '\')">' + (l.suggest ? '⭐ Suggested: ' + escHtml(imSolText(l.suggest)) + '<span class="wb-muted"> · tap to choose</span>' : 'Choose problem → solution…') + '</div>';
         }
         h += '</div>';
       });
@@ -6920,7 +6926,7 @@ async function pcSave(verify) {
 // ============================================================
 // SECTION TASKS - team lead starts / ends his section's jobs; every task gets a code for the parts room
 // ============================================================
-let stPack = null, stStarted = null, stPhotoFor = null;
+let stPack = null, stPhotoFor = null;
 async function openSectionTasks() {
   const al = document.getElementById("alert-st");
   if (!stPack) document.getElementById("st-body").innerHTML = '<div class="notif-empty">Loading tasks...</div>';
@@ -6935,47 +6941,51 @@ function renderSectionTasks() {
   const p = stPack;
   let h = '';
   if (!p.sections.length) {
-    h += '<div class="notif-empty">Your employee code' + (p.code ? ' (' + escHtml(p.code) + ')' : '') + ' is not in any section yet.<br>Admin: write it in Master \u2192 Work Sections.</div>';
+    h += '<div class="notif-empty">Your employee code' + (p.code ? ' (' + escHtml(p.code) + ')' : '') + ' is not in any section yet.<br>Admin: write it in Master → Work Sections.</div>';
     document.getElementById("st-body").innerHTML = h; return;
   }
-  h += '<div class="wb-muted">' + (p.code ? 'Code ' + escHtml(p.code) + ' \u00B7 ' : '') + 'Sections: <b>' + p.sections.map(escHtml).join(", ") + '</b></div>';
-  if (stStarted && stStarted.length) {
-    h += '<div class="st-codes"><div>Tell the parts room these task codes:</div>' + stStarted.filter(x => x.code).map(x => '<div><b>' + escHtml(x.code) + '</b> \u00B7 ' + escHtml(x.mn) + ' \u00B7 ' + escHtml(x.problem) + '</div>').join("") +
-      (stStarted.filter(x => x.warning).map(x => '<div class="wb-cant">' + escHtml(x.warning) + '</div>').join("")) +
-      '<a href="#" class="wb-muted" onclick="stStarted=null;renderSectionTasks();return false">hide</a></div>';
-  }
-  h += '<div class="wb-section">\u25B6 Running (' + p.running.length + ')</div>';
-  if (!p.running.length) h += '<div class="wb-muted">No task running.</div>';
-  p.running.forEach(r => {
+  h += '<div class="wb-muted">' + (p.seeAll ? 'All sections' : 'Your sections: <b>' + p.sections.map(escHtml).join(", ") + '</b>') + '</div>';
+  // chosen tasks (running + paused)
+  h += '<div class="wb-section">▶ Chosen tasks (' + p.chosen.length + ')</div>';
+  if (!p.chosen.length) h += '<div class="wb-muted">No task started.</div>';
+  p.chosen.forEach(r => {
+    const paused = r.status === "Paused";
     const needPh = r.needsPhoto && !r.after;
-    h += '<div class="st-run"><div style="display:flex;justify-content:space-between;align-items:center"><span class="st-code">' + escHtml(r.code) + '</span><span class="wb-muted">' + escHtml(r.section) + ' \u00B7 ' + stAgo(r.startedAt) + '</span></div>' +
-      '<div><b>' + escHtml(r.mn) + '</b> \u00B7 ' + escHtml(r.problem) + '</div><div class="wb-muted">\u2192 ' + escHtml(r.job) + ' \u00B7 started by ' + escHtml(r.startedBy) + '</div>' +
-      '<div class="sr-row">' + (needPh ? '<div><button class="btn btn-outline" onclick="stPhoto(' + escAttr(JSON.stringify(r.code)) + ')">\uD83D\uDCF7 After photo</button></div>' : '') +
-      '<div><button class="btn btn-success" onclick="stEnd(' + escAttr(JSON.stringify(r.code)) + ',' + (needPh ? 'true' : 'false') + ')">\u2714 End task</button></div></div>' +
-      '<div style="margin-top:6px"><a href="#" class="wb-muted" onclick="stNotNeeded(' + escAttr(JSON.stringify({ code: r.code })) + ');return false">not needed</a> \u00B7 ' +
-      '<a href="#" class="wb-muted" onclick="stCancel(' + escAttr(JSON.stringify(r.code)) + ');return false">started by mistake</a></div></div>';
+    const id = escAttr(JSON.stringify(r.id));
+    h += '<div class="st-run' + (paused ? ' paused' : '') + '"><div style="display:flex;justify-content:space-between;align-items:center"><b>' + escHtml(r.mn) + '</b>' +
+      '<span class="st-state">' + (paused ? '⏸ Paused ' + stAgo(r.pausedAt) : '▶ Running ' + stAgo(r.startedAt)) + '</span></div>' +
+      '<div>' + escHtml(r.problem) + '</div><div class="wb-muted">→ ' + escHtml(r.job) + '</div>' +
+      '<div class="wb-muted">' + escHtml(r.section) + ' · started by ' + escHtml(r.startedBy) + '</div>' +
+      (paused ? '<div class="wb-cant">Reason: ' + escHtml(r.pauseReason) + '</div>' : '') +
+      '<div class="sr-row">' +
+      (paused ? '<div><button class="btn btn-primary" onclick="stResume(' + id + ')">▶ Resume</button></div>'
+              : '<div><button class="btn btn-outline" onclick="stPause(' + id + ')">⏸ Pause</button></div>') +
+      (needPh ? '<div><button class="btn btn-outline" onclick="stPhoto(' + id + ')">📷 After photo</button></div>' : '') +
+      '<div><button class="btn btn-success" onclick="stEnd(' + id + ',' + (needPh ? 'true' : 'false') + ')">✔ End</button></div></div></div>';
   });
+  // available tasks
   p.sections.forEach(sec => {
     const list = p.next[sec] || [];
-    h += '<div class="wb-section">' + escHtml(sec) + ' \u2014 next tasks (' + (p.waiting[sec] || 0) + ' waiting)</div>';
-    if (!list.length) { h += '<div class="wb-muted">Nothing waiting.</div>'; return; }
+    h += '<div class="wb-section">' + escHtml(sec) + ' — available (' + (p.waiting[sec] || 0) + ')</div>';
+    if (!list.length) { h += '<div class="wb-muted">Nothing available.</div>'; return; }
     list.forEach(x => {
       h += '<label class="st-next"><input type="checkbox" class="st-cb" data-mn="' + escAttr(x.mn) + '" data-id="' + escAttr(x.id) + '" onchange="stCount()">' +
-        '<span class="st-rank">' + x.rank + '</span><span style="flex:1"><b>' + escHtml(x.mn) + '</b> <span class="wb-muted">' + escHtml(x.model) + (x.bay ? ' \u00B7 ' + escHtml(x.bay) : '') + '</span><br>' +
-        escHtml(x.problem) + ' <span class="im-tag">' + escHtml(x.prio || "") + '</span>' + (x.std ? '<span class="im-tag">standard</span>' : '') + (x.needsPhoto ? ' \uD83D\uDCF7' : '') +
-        '<div class="wb-muted">\u2192 ' + escHtml(x.job) + '</div>' +
-        '<a href="#" class="wb-muted" onclick="event.preventDefault();event.stopPropagation();stNotNeeded(' + escAttr(JSON.stringify({ machine: x.mn, jobId: x.id })) + ')">not needed</a></span></label>';
+        '<span class="st-rank">' + x.rank + '</span><span style="flex:1"><b>' + escHtml(x.mn) + '</b> <span class="wb-muted">' + escHtml(x.model) + (x.bay ? ' · ' + escHtml(x.bay) : '') + '</span><br>' +
+        escHtml(x.problem) + ' <span class="im-tag">' + escHtml(x.prio || "") + '</span>' + (x.std ? '<span class="im-tag">standard</span>' : '') + (x.needsPhoto ? ' 📷' : '') +
+        '<div class="wb-muted">→ ' + escHtml(x.job) + '</div>' +
+        '<div class="st-done-row">' + (x.needsPhoto && !x.after ? '<button class="btn btn-outline wb-small" onclick="event.preventDefault();stPhotoAvail(' + escAttr(JSON.stringify({ machine: x.mn, jobId: x.id })) + ')">\uD83D\uDCF7 After photo</button>' : '') +
+        '<button class="btn btn-outline wb-small" onclick="event.preventDefault();stEndAvail(' + escAttr(JSON.stringify({ machine: x.mn, jobId: x.id })) + ',' + (x.needsPhoto && !x.after ? 'true' : 'false') + ')">\u2714 Already done - End</button></div></span></label>';
     });
   });
   h += '<div class="pc-bar"><button class="btn btn-primary" id="st-start" onclick="stStart()" disabled>Start selected</button></div>';
-  if (p.endedToday.length) h += '<div class="wb-section">\u2714 Closed today (' + p.endedToday.length + ')</div>' + p.endedToday.map(x =>
-    '<div class="wb-inv"><div><b>' + escHtml(x.code) + '</b> ' + escHtml(x.mn) + ' \u00B7 ' + escHtml(x.problem) + '<div class="wb-muted">' + escHtml(x.status) + (x.minutes ? ' \u00B7 ' + x.minutes + ' min' : '') + (x.note ? ' \u00B7 ' + escHtml(x.note) : '') + '</div></div></div>').join("");
+  if (p.endedToday.length) h += '<div class="wb-section">✔ Ended today (' + p.endedToday.length + ')</div>' + p.endedToday.map(x =>
+    '<div class="wb-inv"><div><b>' + escHtml(x.mn) + '</b> · ' + escHtml(x.problem) + '<div class="wb-muted">' + escHtml(x.section) + ' · ' + escHtml(x.endedBy) + (x.minutes ? ' · ' + x.minutes + ' min' : '') + (x.note ? ' · ' + escHtml(x.note) : '') + '</div></div></div>').join("");
   document.getElementById("st-body").innerHTML = h;
 }
 function stCount() {
   const n = document.querySelectorAll(".st-cb:checked").length;
   const b = document.getElementById("st-start");
-  if (b) { b.disabled = !n; b.textContent = n ? "\u25B6 Start " + n + " task(s)" : "Start selected"; }
+  if (b) { b.disabled = !n; b.textContent = n ? "▶ Start " + n + " task(s)" : "Start selected"; }
 }
 async function stCall(action, body, okMsg) {
   const al = document.getElementById("alert-st");
@@ -6984,7 +6994,9 @@ async function stCall(action, body, okMsg) {
     const data = await callApi(action, Object.assign({ clientId: wbNewId() }, body));
     if (!data.success) { showAlert(al, "error", data.error || "Could not save."); window.scrollTo(0, 0); return null; }
     stPack = data; hideAlert(al);
+    if (data.warning) showAlert(al, "error", data.warning);
     if (okMsg) showToast(okMsg);
+    renderSectionTasks();
     return data;
   } catch (e) { showAlert(al, "error", "No connection - try again."); return null; }
   finally { hideBusyOverlay(); }
@@ -6992,33 +7004,35 @@ async function stCall(action, body, okMsg) {
 async function stStart() {
   const tasks = [...document.querySelectorAll(".st-cb:checked")].map(c => ({ machine: c.dataset.mn, jobId: c.dataset.id }));
   if (!tasks.length) return;
-  const d = await stCall("startSectionTasks", { tasks: tasks });
-  if (d) { stStarted = d.started || []; renderSectionTasks(); window.scrollTo(0, 0); }
+  if (await stCall("startSectionTasks", { tasks: tasks }, "▶ Started " + tasks.length + " task(s).")) window.scrollTo(0, 0);
 }
-async function stEnd(code, needPh) {
-  if (needPh) { showAlert(document.getElementById("alert-st"), "error", "Take the AFTER photo first."); return; }
-  const note = prompt("Task " + code + " done. Note (optional):", "");
-  if (note === null) return;
-  if (await stCall("endSectionTask", { code: code, note: note }, "\u2714 " + code + " ended.")) renderSectionTasks();
+async function stPause(id) {
+  const reason = prompt("Why are you pausing this task?", "");
+  if (reason === null) return;
+  if (reason.trim().length < 3) { showToast("Write the reason (at least 3 letters)."); return; }
+  await stCall("pauseSectionTask", { id: id, reason: reason.trim() }, "⏸ Paused.");
 }
-async function stNotNeeded(o) {
-  const reason = prompt("Why is this task not needed?", "");
-  if (!reason || reason.trim().length < 3) return;
-  if (await stCall("notNeededSectionTask", Object.assign({ reason: reason.trim() }, o), "Marked not needed.")) renderSectionTasks();
+async function stResume(id) { await stCall("resumeSectionTask", { id: id }, "▶ Resumed."); }
+async function stEnd(id, needPh) {
+  if (needPh) { showAlert(document.getElementById("alert-st"), "error", "Take the AFTER photo first."); window.scrollTo(0, 0); return; }
+  if (!confirm("Is this task complete?")) return;
+  await stCall("endSectionTask", { id: id }, "✔ Task ended.");
 }
-async function stCancel(code) {
-  if (!confirm("Cancel " + code + "? (started by mistake - it goes back to the list)")) return;
-  if (await stCall("cancelSectionTask", { code: code }, code + " cancelled.")) renderSectionTasks();
+async function stEndAvail(o, needPh) {
+  if (needPh) { showAlert(document.getElementById("alert-st"), "error", "Take the AFTER photo first."); window.scrollTo(0, 0); return; }
+  if (!confirm("End this task without starting it?\nIt means the work is already complete.")) return;
+  await stCall("endSectionTask", o, "\u2714 Task ended (already done).");
 }
-function stPhoto(code) { stPhotoFor = stPack.running.find(r => r.code === code); const i = document.getElementById("st-cam"); i.value = ""; i.click(); }
+function stPhotoAvail(o) { stPhotoFor = o; const i = document.getElementById("st-cam"); i.value = ""; i.click(); }
+function stPhoto(id) { stPhotoFor = id; const i = document.getElementById("st-cam"); i.value = ""; i.click(); }
 async function stPhotoChosen(inp) {
   const file = inp.files && inp.files[0];
-  const r = stPhotoFor;
-  if (!file || !r) return;
+  if (!file || !stPhotoFor) return;
   showBusyOverlay();
   try {
     const base64 = await inspCompress(file);
-    const res = await callApi("uploadSectionPhoto", { machine: r.mn, jobId: r.jobId, issueId: r.issue, n: 1, takenAt: Date.now(), base64: base64, clientId: wbNewId() });
+    const target = typeof stPhotoFor === "object" ? stPhotoFor : { id: stPhotoFor };
+    const res = await callApi("uploadSectionPhoto", Object.assign({ n: 1, takenAt: Date.now(), base64: base64, clientId: wbNewId() }, target));
     if (!res.success) { showAlert(document.getElementById("alert-st"), "error", res.error || "Photo not saved."); return; }
     showToast("After photo saved.");
   } catch (e) { showAlert(document.getElementById("alert-st"), "error", "No connection - photo not saved."); }
