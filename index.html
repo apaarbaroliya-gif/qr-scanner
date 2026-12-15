@@ -272,6 +272,9 @@
   .rw-draft { display:flex; gap: 10px; align-items:center; padding: 8px 0; border-bottom: 1px solid var(--border); font-size: 14px; }
   .rw-draft img { width: 56px; height: 56px; object-fit: cover; border-radius: 8px; flex: none; }
   .rw-draft a { color: var(--muted); font-size: 18px; padding: 4px 8px; }
+  .rw-appr { display:flex; gap: 10px; align-items: flex-start; padding: 10px; border:1px solid var(--border); border-radius: 10px; margin: 6px 0; font-size: 14px; }
+  .rw-appr input { width: 22px; height: 22px; margin: 0; flex: none; }
+  .rw-appr a { color: var(--accent, #f5c518); }
   .rw-probs div { margin: 2px 0; }
   .rw-probs a, .rw-draft .im-ok { font-size: 12px; }
   .rw-probs a { color: var(--accent, #f5c518); }
@@ -1568,6 +1571,10 @@ function renderNotifications(items, builtAt) {
 async function openNotification(it) {
   if (currentModules.indexOf(it.module) === -1) { showToast("You don't have access to " + it.module + "."); return; }
   await openModule(it.module);
+  if (it.action && it.action.kind === "rwApprove") {
+    if (!sbBoard) await openSalesBoard(true);
+    sbRwReview(it.action.machine, it.action.id);
+  }
 }
 
 async function loadNotifications(force) {
@@ -4920,6 +4927,7 @@ function sbLocalView() {
     if (a.type === "SOLD") { x.salesStage = "Sold"; x.soldAt = now; }
     if (a.type === "REWORK_RAISE") x.rework.push({ type: "(not uploaded)", request: a.text || (a.problems || []).map((p, i) => (i + 1) + ") " + p.text).join("; "),
       problems: a.problems ? JSON.stringify(a.problems) : "", status: "Not uploaded", raisedAt: now });
+    if (a.type === "REWORK_APPROVE") x.rework.forEach(r => { if (r.id === a.reworkId) r.status = (a.keep || []).length ? "Approving (not uploaded)" : "Rejecting (not uploaded)"; });
   });
   v.pending = pending;
   return v;
@@ -4982,8 +4990,10 @@ function sbOpenMachine(mn) {
       '<div id="sb-rw-submit"></div>';
   }
   if (x.rework.length) {
-    h += '<div class="wb-section">Rework</div>' + x.rework.map(r => '<div class="wb-muted" style="margin-bottom:6px">• <b>' + escHtml(r.status) + '</b> · ' + escHtml(r.type) + ': ' +
-      rwProblemsHtml(r) + (r.doneNote ? '<br>→ ' + escHtml(r.doneNote) : '') + '</div>').join("");
+    h += '<div class="wb-section">Rework</div>' + x.rework.map(r => '<div class="wb-muted" style="margin-bottom:6px">• <b>' + escHtml(r.status === "Waiting approval" ? "Waiting Sales Head approval" : r.status) + '</b> · ' + escHtml(r.type) + ': ' +
+      rwProblemsHtml(r) + (r.doneNote ? '<br>→ ' + escHtml(r.doneNote) : '') +
+      (r.status === "Waiting approval" && p.approveRework ? '<button class="btn btn-primary" onclick="sbRwReview(' + escAttr(JSON.stringify(mn)) + ',' + escAttr(JSON.stringify(r.id)) + ')">Review &amp; approve</button>' : '') +
+      '</div>').join("");
   }
   h += '<div class="alert" id="alert-wb-sheet"></div><button class="btn btn-outline" onclick="wbCloseSheet()">Close</button>';
   document.getElementById("wb-sheet-body").innerHTML = h;
@@ -5066,6 +5076,52 @@ async function sbRwSubmit() {
   } catch (e) { showAlert(al, "error", "No connection - the problems and photos are kept on this phone. Try again."); }
   finally { hideBusyOverlay(); }
 }
+// Sales Head: tick the problems to send to the Workshop Manager
+function sbRwReview(mn, id) {
+  const v = sbLocalView();
+  const x = v && v.machines.filter(m => m.machineNumber === mn)[0];
+  const r = x && x.rework.filter(q => q.id === id)[0];
+  if (!r) { showToast("Rework request not found - refresh the Sales Board."); return; }
+  if (r.status !== "Waiting approval") { showToast("Already " + r.status + "."); return; }
+  let ps = [];
+  try { ps = JSON.parse(r.problems || "[]"); } catch (e) {}
+  if (!ps.length) ps = [{ text: r.request }];
+  wbSheetCtx = { machine: mn, reworkId: id, n: ps.length };
+  let h = '<h3>Approve rework: ' + escHtml(mn) + '</h3><div class="wb-muted">' + escHtml(x.model) + ' \u00B7 ' + escHtml(x.salesStage) + ' \u00B7 ' + escHtml(r.type) + ' \u00B7 by ' + escHtml(r.raisedBy) +
+    (r.raisedAt ? ' \u00B7 ' + new Date(r.raisedAt).toLocaleString() : '') + '</div>' +
+    '<div class="wb-muted" style="margin:6px 0">Tick the problems to send to the Workshop Manager. Unticked ones are not sent.</div>';
+  ps.forEach((p, i) => {
+    h += '<label class="rw-appr"><input type="checkbox" class="rw-appr-cb" value="' + i + '" checked onchange="sbRwApprCount()"> <span><b>' + (i + 1) + '.</b> ' + escHtml(p.text) +
+      (p.fileId ? ' <a href="#" onclick="event.preventDefault();rwShowPhoto(' + escAttr(JSON.stringify(p.fileId)) + ')">\uD83D\uDCF7 photo</a>' : '') + '</span></label>';
+  });
+  h += '<input type="text" id="rw-appr-note" maxlength="300" placeholder="Note (needed if nothing is sent)" style="margin-top:8px">' +
+    '<div class="alert" id="alert-wb-sheet"></div>' +
+    '<button class="btn btn-success" id="rw-appr-go" onclick="sbRwDecide(true)"></button>' +
+    '<button class="btn btn-outline" onclick="sbRwDecide(false)">\u2716 Don\'t send any</button>' +
+    '<button class="btn btn-outline" onclick="wbCloseSheet()">Close</button>';
+  document.getElementById("wb-sheet-body").innerHTML = h;
+  document.getElementById("wb-sheet").classList.add("show");
+  sbRwApprCount();
+}
+function sbRwApprCount() {
+  const n = document.querySelectorAll(".rw-appr-cb:checked").length;
+  const b = document.getElementById("rw-appr-go");
+  if (b) { b.textContent = "\u2714 Send " + n + " selected to Workshop Manager"; b.disabled = !n; }
+}
+function sbRwDecide(send) {
+  const ctx = wbSheetCtx;
+  const keep = send ? [...document.querySelectorAll(".rw-appr-cb:checked")].map(c => Number(c.value)) : [];
+  const note = (document.getElementById("rw-appr-note").value || "").trim();
+  const al = document.getElementById("alert-wb-sheet");
+  if (send && !keep.length) { showAlert(al, "error", "Tick at least one problem, or tap Don't send any."); return; }
+  if (!send && note.length < 3) { showAlert(al, "error", "Write why nothing is sent."); document.getElementById("rw-appr-note").focus(); return; }
+  if (!confirm(send ? "Send " + keep.length + " of " + ctx.n + " problem(s) for " + ctx.machine + " to the Workshop Manager?" : "Don't send any rework for " + ctx.machine + "?")) return;
+  wbQueueAction({ type: "REWORK_APPROVE", machine: ctx.machine, reworkId: ctx.reworkId, keep: keep, note: note });
+  wbCloseSheet();
+  showToast(send ? "Sent " + keep.length + " problem(s) to the Workshop Manager." : "Rework not approved - Sales will see your note.");
+  setTimeout(() => loadNotifications(true), 4000);
+}
+
 // problems of a rework request (each with a photo the Workshop Manager can open)
 function rwProblemsHtml(r) {
   let ps = [];
