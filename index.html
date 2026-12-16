@@ -286,6 +286,14 @@
   .rw-draft img { width: 56px; height: 56px; object-fit: cover; border-radius: 8px; flex: none; }
   .rw-draft a { color: var(--muted); font-size: 18px; padding: 4px 8px; }
   .im-by { font-size: 13px; margin: 2px 0 4px; color: var(--accent, #f5c518); }
+  .ap-row { margin-top: 8px; }
+  .ap-row .btn { margin: 0 !important; }
+  .wb-month { display:grid; grid-template-columns: repeat(3, 1fr); gap: 6px; margin: 8px 0; }
+  .wb-month div { background: var(--card); border:1px solid var(--border); border-radius: 10px; padding: 8px; text-align:center; }
+  .wb-month b { display:block; font-size: 20px; }
+  .wb-month span { font-size: 11px; color: var(--muted); }
+  .rw-done-ph { display:flex; align-items:center; gap: 8px; margin: 6px 0; font-size: 13px; }
+  .rw-done-ph .btn { width: auto !important; margin: 0 !important; font-size: 12px; padding: 6px 10px !important; }
   .rw-appr { display:flex; gap: 10px; align-items: flex-start; padding: 10px; border:1px solid var(--border); border-radius: 10px; margin: 6px 0; font-size: 14px; }
   .rw-appr input { width: 22px; height: 22px; margin: 0; flex: none; }
   .rw-appr a { color: var(--accent, #f5c518); }
@@ -1588,12 +1596,41 @@ function renderNotifications(items, builtAt) {
   items.forEach(it => {
     const div = document.createElement("div");
     div.className = "notif-card " + (it.level || "info");
+    if (it.action && it.action.kind === "approval") {
+      // Admin approval: only Approve / Reject (value can be edited first)
+      const id = it.action.id;
+      div.innerHTML = '<h4>' + escHtml(it.title || "") + '</h4>' + (it.detail ? '<p>' + escHtml(it.detail) + '</p>' : '') +
+        (it.action.label ? '<label style="font-size:12px">' + escHtml(it.action.label) + '</label><input type="text" id="ap-val-' + escAttr(id) + '" value="' + escAttr(it.action.value) + '" maxlength="200">' : '') +
+        '<div class="sr-row ap-row"><div><button class="btn btn-success" onclick="apDecide(' + escAttr(JSON.stringify(id)) + ',true)">\u2714 Approve</button></div>' +
+        '<div><button class="btn btn-danger" onclick="apDecide(' + escAttr(JSON.stringify(id)) + ',false)">\u2716 Reject</button></div></div>';
+      list.appendChild(div);
+      return;
+    }
     div.innerHTML = '<h4>' + escHtml(it.title || "") + '</h4>' +
       (it.detail ? '<p>' + escHtml(it.detail) + '</p>' : '') +
-      '<div class="notif-open">Open ' + escHtml(it.module || "") + ' &rsaquo;</div>';
-    div.onclick = () => openNotification(it);
+      (it.module ? '<div class="notif-open">Open ' + escHtml(it.module || "") + ' &rsaquo;</div>' : '');
+    if (it.module) div.onclick = () => openNotification(it);
     list.appendChild(div);
   });
+}
+async function apDecide(id, ok) {
+  const body = { id: id, decision: ok ? "approve" : "reject" };
+  const inp = document.getElementById("ap-val-" + id);
+  if (inp) body.value = inp.value.trim();
+  if (!ok) {
+    const r = prompt("Why is it rejected? The sender will see this and correct it.", "");
+    if (r === null) return;
+    if (r.trim().length < 3) { showToast("Write the reason (at least 3 letters)."); return; }
+    body.reason = r.trim();
+  }
+  showBusyOverlay();
+  try {
+    const d = await callApi("decideApproval", body);
+    if (!d.success) { showToast(d.error || "Could not save."); return; }
+    showToast(ok ? "\u2714 Approved." : "Rejected - the sender is told.");
+    loadNotifications(true);
+  } catch (e) { showToast("No connection - try again."); }
+  finally { hideBusyOverlay(); }
 }
 
 async function openNotification(it) {
@@ -4620,6 +4657,12 @@ function renderWorkshopBoard() {
   const working = inWs.filter(x => x.workState === "Working").length;
   const stopped = inWs.filter(x => x.workState === "Stopped").length;
   let html = '<div class="task-count-text">' + inWs.length + ' in workshop · 🟢 ' + working + ' working · 🔴 ' + stopped + ' stopped</div>';
+  if (v.month) {
+    const mo = v.month, rwm = mo.rework || {};
+    html += '<div class="wb-month"><div><b>' + mo.rfs + (mo.target ? '<small style="font-size:12px;color:var(--muted)"> / ' + mo.target + '</small>' : '') + '</b><span>RFS sent out in ' + escHtml(mo.label) + (mo.target ? ' (target)' : '') + '</span></div>' +
+      '<div><b>' + (rwm.total || 0) + '</b><span>rework done \u00B7 RFS ' + (rwm.RFS || 0) + ' / Booked ' + (rwm.Booked || 0) + ' / Sold ' + (rwm.Sold || 0) + '</span></div>' +
+      '<div><b>' + (mo.rfs + (rwm.total || 0)) + '</b><span>machines sent out in total</span></div></div>';
+  }
   if (v.rollcall.workday && !v.rollcall.done && v.perms.rollcall) {
     html += '<div class="wb-banner ' + (v.rollcall.overdue ? "red" : "") + '" onclick="wbSwitchView(\'rollcall\')">Morning roll-call ' +
       (v.rollcall.overdue ? "is late" : "due by " + v.rollcall.due) + ' → tap to start</div>';
@@ -4769,11 +4812,25 @@ function wbOpenMachine(mn) {
       '<input type="text" id="wb-note" maxlength="200" placeholder="Note (needed for Other)">' +
       '<button class="btn btn-danger" onclick="wbDoState(\'Stopped\')">Save as Stopped</button></div>';
   }
+  if (p.status) h += '<button class="btn btn-outline" onclick="wbPartsReq(' + escAttr(JSON.stringify(mn)) + ')">\uD83D\uDCF7 Waiting parts - send photos to parts room</button>';
   if (x.stage === "Rework") {
     const mine = (v.rework || []).filter(r => r.machine === mn && r.status !== "Waiting for DO");
     h += '<div class="wb-section">\uD83D\uDD27 Rework</div>' + mine.map(r => '<div class="wb-muted">\u2022 ' + escHtml(r.type) + ': ' + escHtml(r.request) + '</div>').join("");
-    if (p.rework) h += '<label>What was done</label><input type="text" id="wb-rw-note" maxlength="300" placeholder="e.g. AC blower replaced">' +
-      '<button class="btn btn-success" onclick="wbDoReworkDone()">Rework done (leaves the workshop)</button>';
+    if (p.rework) {
+      wbRwDone = wbRwDone && wbRwDone.mn === mn ? wbRwDone : { mn: mn, ph: {} };
+      h += '<div class="wb-muted" style="margin-top:6px">Take one photo of the finished work for every problem:</div>';
+      mine.forEach(r => {
+        let ps = []; try { ps = JSON.parse(r.problems || "[]"); } catch (e) {}
+        if (!ps.length) ps = [{ text: r.request }];
+        ps.forEach((pp, i) => {
+          const k = r.id + "|" + i, got = wbRwDone.ph[k];
+          h += '<div class="rw-done-ph" id="rwd-' + escAttr(k) + '">' + (got ? '\u2705' : '\u2B1C') + ' <span style="flex:1">' + escHtml(pp.text) + '</span>' +
+            '<button class="btn btn-outline" onclick="wbRwDonePhoto(' + escAttr(JSON.stringify(r.id)) + ',' + i + ')">\uD83D\uDCF7 ' + (got ? 'Retake' : 'Done photo') + '</button></div>';
+        });
+      });
+      h += '<label>What was done</label><input type="text" id="wb-rw-note" maxlength="300" placeholder="e.g. AC blower replaced">' +
+        '<button class="btn btn-success" onclick="wbDoReworkDone()">Rework done (leaves the workshop)</button>';
+    }
   } else {
   if (p.pdi && !x.pdiDone) h += '<button class="btn btn-outline" onclick="wbDoSimple(\'PDI_DONE\')">\u2714 Mark PDI Done</button>';
   if (p.rfs) h += x.pdiDone ? '<button class="btn btn-success" onclick="wbDoSimple(\'RFS\')">Mark RFS (leaves the workshop)</button>'
@@ -4904,10 +4961,99 @@ function wbDoReworkStart(already) {
   wbQueueAction(a);
   wbCloseSheet();
 }
+// ---------- waiting parts: one photo per part (taken from another machine) -> Parts Needed; machine stops
+let wbPr = null;
+function wbPartsReq(mn) {
+  wbPr = wbPr && wbPr.mn === mn ? wbPr : { mn: mn, parts: [] };
+  wbPrRender();
+  document.getElementById("wb-sheet").classList.add("show");
+}
+function wbPrRender() {
+  let h = '<h3>Waiting parts: ' + escHtml(wbPr.mn) + '</h3><div class="wb-muted">Take a photo of the part on another machine, write its name and how many. Add one part at a time, then send all together. The machine will show Stopped - Waiting for parts until the parts room issues them.</div>';
+  wbPr.parts.forEach((p, i) => {
+    h += '<div class="rw-done-ph">\u2705 <span style="flex:1"><b>' + (i + 1) + '.</b> ' + escHtml(p.text) + ' \u00D7 ' + p.qty + '</span><button class="btn btn-outline" onclick="wbPr.parts.splice(' + i + ',1);wbPrRender()">\u2716</button></div>';
+  });
+  h += '<input type="text" id="wb-pr-text" maxlength="120" placeholder="Part name, e.g. Lift ram hose 1/2">' +
+    '<input type="number" id="wb-pr-qty" min="1" value="1" style="width:90px" placeholder="Qty">' +
+    '<button class="btn btn-outline" onclick="wbPrPhoto()">\uD83D\uDCF7 Take photo + add part</button>' +
+    '<div class="alert" id="alert-wb-sheet"></div>' +
+    (wbPr.parts.length ? '<button class="btn btn-danger" onclick="wbPrSend()">Send ' + wbPr.parts.length + ' part(s) to the parts room</button>' : '') +
+    '<button class="btn btn-outline" onclick="wbCloseSheet()">Close</button>';
+  document.getElementById("wb-sheet-body").innerHTML = h;
+}
+function wbPrPhoto() {
+  const t = document.getElementById("wb-pr-text").value.trim();
+  if (t.length < 2) { showAlert(document.getElementById("alert-wb-sheet"), "error", "Write the part name first."); return; }
+  wbPr.pending = { text: t, qty: Math.max(1, Number(document.getElementById("wb-pr-qty").value) || 1) };
+  let inp = document.getElementById("wb-pr-cam");
+  if (!inp) {
+    inp = document.createElement("input"); inp.type = "file"; inp.accept = "image/*"; inp.setAttribute("capture", "environment");
+    inp.id = "wb-pr-cam"; inp.style.display = "none"; inp.onchange = () => wbPrChosen(inp); document.body.appendChild(inp);
+  }
+  inp.value = ""; inp.click();
+}
+async function wbPrChosen(inp) {
+  const f = inp.files && inp.files[0];
+  if (!f || !wbPr || !wbPr.pending) return;
+  showBusyOverlay();
+  try {
+    const base64 = await inspCompress(f);
+    const r = await callApi("uploadPartsRequestPhoto", { machine: wbPr.mn, n: wbPr.parts.length + 1, base64: base64, clientId: wbNewId() });
+    if (!r.success) { showAlert(document.getElementById("alert-wb-sheet"), "error", r.error || "Photo not saved."); return; }
+    wbPr.parts.push(Object.assign({ fileId: r.fileId, fileName: r.fileName }, wbPr.pending));
+    wbPr.pending = null;
+    wbPrRender();
+  } catch (e) { showAlert(document.getElementById("alert-wb-sheet"), "error", "No connection - photo not saved."); }
+  finally { hideBusyOverlay(); }
+}
+async function wbPrSend() {
+  if (!wbPr.parts.length) return;
+  if (!confirm("Send " + wbPr.parts.length + " part(s) for " + wbPr.mn + " to the parts room?\nThe machine will be marked Stopped - Waiting for parts.")) return;
+  showBusyOverlay();
+  try {
+    const r = await callApi("requestWaitingParts", { machine: wbPr.mn, parts: wbPr.parts, clientId: wbPr.cid || (wbPr.cid = wbNewId()) });
+    if (!r.success) { showAlert(document.getElementById("alert-wb-sheet"), "error", r.error || "Not sent."); return; }
+    showToast("Sent " + r.parts + " part(s) to the parts room.");
+    wbPr = null; wbCloseSheet(); openWorkshopBoard(true);
+  } catch (e) { showAlert(document.getElementById("alert-wb-sheet"), "error", "No connection - try again (nothing is lost)."); }
+  finally { hideBusyOverlay(); }
+}
+
+let wbRwDone = null, wbRwDoneFor = null;
+function wbRwDonePhoto(rw, i) {
+  wbRwDoneFor = { rw: rw, i: i };
+  let inp = document.getElementById("wb-rwd-cam");
+  if (!inp) {
+    inp = document.createElement("input"); inp.type = "file"; inp.accept = "image/*"; inp.setAttribute("capture", "environment");
+    inp.id = "wb-rwd-cam"; inp.style.display = "none"; inp.onchange = () => wbRwDoneChosen(inp); document.body.appendChild(inp);
+  }
+  inp.value = ""; inp.click();
+}
+async function wbRwDoneChosen(inp) {
+  const f = inp.files && inp.files[0], t = wbRwDoneFor;
+  if (!f || !t || !wbRwDone) return;
+  const al = document.getElementById("alert-wb-sheet");
+  showBusyOverlay();
+  try {
+    const base64 = await inspCompress(f);
+    const r = await callApi("uploadReworkPhoto", { kind: "done", machine: wbRwDone.mn, n: t.i + 1, base64: base64, clientId: wbNewId() });
+    if (!r.success) { showAlert(al, "error", r.error || "Photo not saved."); return; }
+    wbRwDone.ph[t.rw + "|" + t.i] = { rw: t.rw, i: t.i, fileId: r.fileId, fileName: r.fileName };
+    const row = document.getElementById("rwd-" + t.rw + "|" + t.i);
+    if (row) row.firstChild.textContent = "\u2705";
+    showToast("Done photo saved.");
+  } catch (e) { showAlert(al, "error", "No connection - photo not saved."); }
+  finally { hideBusyOverlay(); }
+}
 function wbDoReworkDone() {
   const note = document.getElementById("wb-rw-note").value.trim();
-  if (!note) { showAlert(document.getElementById("alert-wb-sheet"), "error", "Write what was done."); return; }
-  wbQueueAction({ type: "REWORK_DONE", machine: wbSheetCtx.machine, note: note });
+  const al = document.getElementById("alert-wb-sheet");
+  if (!note) { showAlert(al, "error", "Write what was done."); return; }
+  const need = document.querySelectorAll(".rw-done-ph").length;
+  const ph = wbRwDone ? Object.values(wbRwDone.ph) : [];
+  if (ph.length < need) { showAlert(al, "error", "Take a done photo for every problem (" + ph.length + " of " + need + ")."); return; }
+  wbQueueAction({ type: "REWORK_DONE", machine: wbSheetCtx.machine, note: note, donePhotos: ph });
+  wbRwDone = null;
   wbCloseSheet();
 }
 
@@ -5917,7 +6063,7 @@ function renderItemMatching() {
       m.lines.forEach(l => {
         const ch = d[l.id];
         h += '<div class="im-line ' + (ch ? 'chosen' : (l.date < p.today ? 'late' : '')) + '"><div><b>' + escHtml(l.item) + '</b></div><div class="wb-muted">' + l.qty + ' \u00D7 \u00B7 ' + rs(l.amt) + ' \u00B7 ' + escHtml(l.order) + ' \u00B7 ' + escHtml(l.date) + '</div>' +
-          '<div class="im-by">\uD83D\uDC64 Taken by: <b>' + escHtml(l.by || 'not written in Zoho') + '</b></div>' +
+          (l.by ? '<div class="im-by">\uD83D\uDCDD ' + escHtml(l.by) + '</div>' : '') +
           (l.rejected ? '<div class="wb-warn">Parts room rejected your return: ' + escHtml(l.rejected) + ' - match it again</div>' : '');
         if (p.canMatch) {
           if (ch) h += '<div class="im-pick done" onclick="imPickSheet(\'' + l.id + '\')">✔ ' + escHtml(imChoiceText(ch)) + '<span class="wb-muted"> · change</span></div>';
@@ -6619,9 +6765,10 @@ function renderPartsCheck() {
     p.issues.forEach(x => {
       h += '<div class="card sr-card"><div><b>' + escHtml(x.part) + '</b></div><div class="wb-muted">' + escHtml(x.date) + ' \u00B7 by ' + escHtml(x.by) + '</div>' +
         '<div style="margin:6px 0;white-space:pre-line">' + escHtml(x.issues) + '</div>' +
+        (x.waiting ? '<div class="wb-cant">\u23F3 Waiting Admin approval: ' + escHtml(x.note) + '</div></div>' :
         '<div class="sr-row"><div><button class="btn btn-outline" onclick="pcOpenPart(' + escAttr(JSON.stringify(x.part)) + ')">Open part</button></div>' +
         '<div><button class="btn btn-success" onclick="pcIssue(' + x.row + ',' + escAttr(JSON.stringify(x.part)) + ',\'fixed\')">\u2714 Fixed</button></div></div>' +
-        '<a href="#" class="wb-muted" onclick="pcIssue(' + x.row + ',' + escAttr(JSON.stringify(x.part)) + ',\'ok\');return false">It is correct as it is</a></div>';
+        '<a href="#" class="wb-muted" onclick="pcIssue(' + x.row + ',' + escAttr(JSON.stringify(x.part)) + ',\'ok\');return false">It is correct as it is</a></div>');
     });
   } else {
     if (!p.recent.length) h += '<div class="notif-empty">Nothing verified yet.</div>';
@@ -6893,6 +7040,8 @@ async function pcSave(verify) {
     if (miss.length) { showAlert(al, "error", "Fill or tap N/A:\n" + miss.join(", ")); window.scrollTo(0, 0); return; }
     const n = (pcPhotos[pcPart.name] || []).length || pcPart.photos;
     if (!n) { showAlert(al, "error", "Add at least 1 photo of the part."); window.scrollTo(0, 0); return; }
+    if ((v["Condition"] === "Used" || v["Condition"] === "Recon") && (!v["Net Realizable value (if any)"] || v["Net Realizable value (if any)"] === "N/A")) {
+      showAlert(al, "error", "Used / Recon part: fill the Net Realizable Value (NRV) - it cannot be N/A."); window.scrollTo(0, 0); return; }
     if (pcSimOpen()) { showAlert(al, "error", "Answer Same part / Different for every similar item."); document.getElementById("pc-sim").scrollIntoView(); return; }
     const stS = pcSimState();
     const noBV = (pcPart.similar || []).filter(x => { const d = stS.sim[x.name] || {}; return d.same === true && (!String(d.brand || "").trim() || !String(d.vendor || "").trim()); });
@@ -7083,6 +7232,7 @@ function renderPartsNeeded() {
     h += '<div class="wb-section">' + escHtml(mn) + ' (' + byMn[mn].length + ')</div>';
     byMn[mn].forEach(a => {
       h += '<div class="card sr-card' + (a.status === "Open" ? ' pr-late' : '') + '"><div><b>' + escHtml(a.part) + '</b>' + (a.kind && a.kind !== "Zoho item" ? ' <span class="im-tag">' + escHtml(a.kind.toLowerCase()) + '</span>' : '') + '</div>' +
+        (a.photo ? '<a href="#" onclick="event.preventDefault();pnShowPhoto(' + escAttr(JSON.stringify(a.photo)) + ')">\uD83D\uDCF7 photo of the part</a> <span class="wb-muted">by ' + escHtml(a.by) + '</span>' : '') +
         '<div>Need ' + a.qty + ' · <span class="' + (a.stock < a.qty ? 'wb-cant' : 'im-ok') + '">in stock ' + a.stock + '</span>' + (a.status === "Ordered" ? ' · 🚚 ordered' + (a.expected ? ', expected ' + escHtml(a.expected) : '') : '') + '</div>' +
         '<div class="wb-muted">' + escHtml(a.problem) + ' → ' + escHtml(a.job) + '</div>' +
         '<div class="wb-muted" style="font-size:11px">' + escHtml(a.basis) + (a.key ? ' · ' + escHtml(a.key) : '') + '</div>';
@@ -7095,6 +7245,14 @@ function renderPartsNeeded() {
   if (p.done.length) h += '<div class="wb-section">Recently closed</div>' + p.done.map(a => '<div class="wb-inv"><div><b>' + escHtml(a.part) + '</b> <span class="wb-muted">' + escHtml(a.mn) + '</span>' +
     '<div class="wb-muted">' + escHtml(a.status) + (a.prBy ? ' by ' + escHtml(a.prBy) : '') + (a.note ? ': ' + escHtml(a.note) : '') + '</div></div></div>').join("");
   document.getElementById("pn-body").innerHTML = h;
+}
+async function pnShowPhoto(fileId) {
+  const ov = document.createElement("div"); ov.className = "rw-photo-ov"; ov.onclick = () => ov.remove();
+  ov.innerHTML = '<div class="notif-empty" style="color:#fff">Loading photo...</div>'; ov.style.display = "flex"; document.body.appendChild(ov);
+  try {
+    const r = await callApi("getPartsRequestPhoto", { fileId: fileId });
+    ov.innerHTML = r.success ? '<img src="' + r.dataUrl + '" style="max-width:100%;max-height:90vh">' : '<div class="notif-empty" style="color:#fff">' + escHtml(r.error || "Not found") + '</div>';
+  } catch (e) { ov.innerHTML = '<div class="notif-empty" style="color:#fff">No connection</div>'; }
 }
 async function pnDecide(id, decision) {
   const body = { id: id, decision: decision };
