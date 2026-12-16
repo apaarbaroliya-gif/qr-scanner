@@ -4678,7 +4678,7 @@ function renderWorkshopBoard() {
   if (v.month) {
     const mo = v.month, rwm = mo.rework || {};
     html += '<div class="wb-month"><div><b>' + mo.rfs + (mo.target ? '<small style="font-size:12px;color:var(--muted)"> / ' + mo.target + '</small>' : '') + '</b><span>sent out in ' + escHtml(mo.label) + (mo.target ? ' (target)' : '') + '<br>Workshop Out date</span></div>' +
-      (mo.rfsNow !== null && mo.rfsNow !== undefined ? '<div><b>' + mo.rfsNow + '</b><span>RFS machines now</span></div>' : '') +
+      (mo.rfsNow !== null && mo.rfsNow !== undefined ? '<div><b>' + mo.rfsNow + '</b><span>RFS machines now' + (mo.wpNow ? '<br>+ ' + mo.wpNow + ' WP RFS (back in workshop)' : '') + '</span></div>' : '') +
       wbRwTile(rwm.RFS, 'rework done \u00B7 from RFS') + wbRwTile(rwm.Booked, 'rework done \u00B7 Booked / Sold') + '</div>';
   }
   if (v.rollcall.workday && !v.rollcall.done && v.perms.rollcall) {
@@ -4743,7 +4743,8 @@ function renderWorkshopBoard() {
 
   html += '<div class="wb-section">Waiting to come in · Inventory (' + v.inventory.length + ')</div>';
   html += v.inventory.length ? v.inventory.map(m =>
-    '<div class="wb-inv"><div><b>' + escHtml(m.machineNumber) + '</b>' + wbPrioChip(m) + ' <span class="wb-muted">' + escHtml(m.model) + ' \u00B7 ' + escHtml(m.rcNo) + '</span>' +
+    '<div class="wb-inv"><div><b>' + escHtml(m.machineNumber) + '</b>' + wbPrioChip(m) + (m.cat ? ' <span class="im-tag">Cat ' + escHtml(m.cat) + '</span>' : '') + ' <span class="wb-muted">' + escHtml(m.model) + ' \u00B7 ' + escHtml(m.rcNo) + '</span>' +
+    '<div class="wb-muted">YOM ' + escHtml(m.yom || '-') + ' \u00B7 HP ' + escHtml(m.hp || '-') + '</div>' +
     (m.daysWaiting != null ? '<div class="wb-muted">' + m.daysWaiting + ' days since stock-in' + (m.prioDays ? ' \u00B7 Purchase TAT ' + m.prioDays + ' d' : '') + '</div>' : '') +
     (m.needsType ? '<div class="wb-need">\u23F3 queued for ' + escHtml(m.needsType) + '</div>' : '') + '</div>' +
     '<div style="display:flex;gap:6px;flex-wrap:wrap;justify-content:flex-end"><button class="btn btn-outline wb-small" onclick="wbCopyInv(\'' + escHtml(m.machineNumber) + '\')">Copy details</button>' +
@@ -5140,18 +5141,24 @@ function renderSalesBoard() {
   const v = sbLocalView();
   const body = document.getElementById("sb-body");
   if (!v) return;
-  const groups = [["RFS", "Ready for sale"], ["Booked", "Booked"], ["Sold", "Sold (last " + v.soldVisibleDays + " days)"]];
+  const groups = [["RFS", "Ready for sale"], ["WP RFS", "WP RFS - back in the workshop (work post RFS)"], ["Booked", "Booked"], ["Sold", "Sold (last " + v.soldVisibleDays + " days)"]];
   let h = "";
+  const wpSet = {};
+  ((v.counts && v.counts.wpList) || []).forEach(mn => { wpSet[mn] = 1; });
+  v.machines.forEach(x => { if (x.salesStage === "RFS" && (x.stage === "Rework" || wpSet[x.machineNumber])) x.salesStage = "WP RFS"; });
   const nR = v.counts ? v.counts.rfs : v.machines.filter(x => x.salesStage === "RFS").length;
+  const nW = v.counts ? v.counts.wp : v.machines.filter(x => x.salesStage === "WP RFS").length;
   const nB = v.counts ? v.counts.booked : v.machines.filter(x => x.salesStage === "Booked").length;
-  h += '<div class="wb-month"><div><b>' + nR + '</b><span>RFS machines</span></div><div><b>' + nB + '</b><span>Booked machines</span></div><div><b>' + (nR + nB) + '</b><span>Total RFS + Booked</span></div></div>';
+  h += '<div class="wb-month"><div><b>' + nR + '</b><span>RFS machines</span></div><div><b>' + nW + '</b><span>WP RFS (sent back to workshop)</span></div><div><b>' + nB + '</b><span>Booked machines</span></div>' +
+    '<div><b>' + (nR + nW + nB) + '</b><span>Total RFS + WP RFS + Booked</span></div>' +
+    (v.counts ? '<div><b>' + (v.counts.delivered || 0) + '</b><span>Delivered in ' + escHtml(v.counts.month || 'this month') + '<br>(Delivery Date)</span></div>' : '') + '</div>';
   groups.forEach(g => {
     const list = v.machines.filter(x => x.salesStage === g[0]);
     h += '<div class="wb-section">' + g[1] + ' (' + list.length + ')</div>';
     if (!list.length) { h += '<div class="wb-empty-line">None</div>'; return; }
     list.forEach(x => {
       const open = x.rework.filter(r => ["Open", "In Progress", "Waiting for DO", "Not uploaded"].indexOf(r.status) !== -1);
-      const since = g[0] === "RFS" ? x.rfsDate : g[0] === "Booked" ? x.bookedAt : x.soldAt;
+      const since = g[0] === "RFS" || g[0] === "WP RFS" ? x.rfsDate : g[0] === "Booked" ? x.bookedAt : x.soldAt;
       h += '<div class="wb-inv" onclick="sbOpenMachine(\'' + escHtml(x.machineNumber) + '\')" style="cursor:pointer"><div>' +
         '<b>' + escHtml(x.machineNumber) + '</b>' + (v.pending[x.machineNumber] ? ' ⏳' : '') + ' <span class="wb-muted">' + escHtml(x.model) + ' · ' + escHtml(x.rcNo) + '</span>' +
         '<div class="wb-muted">' + (since ? g[0] + ' for ' + sbDays(since) : '') +
