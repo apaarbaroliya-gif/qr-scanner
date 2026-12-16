@@ -251,6 +251,14 @@
   .st-next .st-rank { font-weight: 800; color: var(--muted); min-width: 18px; }
   .st-codes { background: #052e16; border: 2px solid #22c55e; border-radius: 12px; padding: 12px; margin-bottom: 12px; }
   .st-codes b { font-size: 20px; color: #22c55e; }
+  .insp-pt3 { border:1px solid var(--border); border-radius: 10px; padding: 8px 10px; margin: 6px 0; background: var(--card); }
+  .insp-pt3.ans-P { border-color: #ef4444; } .insp-pt3.ans-OK { border-color: #22c55e; opacity: .85; } .insp-pt3.ans-NA { opacity: .6; }
+  .insp-pt3-t { font-size: 14px; margin-bottom: 6px; }
+  .insp-tri { display:grid; grid-template-columns: 1.3fr 1fr .8fr; gap: 6px; }
+  .insp-tri button { padding: 8px 4px; border-radius: 8px; border: 1px solid var(--border); background: transparent; color: var(--text, #fff); font-size: 13px; }
+  .insp-tri button.on-p { background: #ef4444; border-color: #ef4444; color: #fff; }
+  .insp-tri button.on-ok { background: #22c55e; border-color: #22c55e; color: #fff; }
+  .insp-tri button.on-na { background: #64748b; border-color: #64748b; color: #fff; }
   .pc-prog { height: 8px; background: var(--border); border-radius: 4px; overflow: hidden; margin: 6px 0 10px; }
   .pc-prog > div { height: 100%; background: #22c55e; }
   .pc-f { margin-bottom: 10px; }
@@ -5444,10 +5452,12 @@ function renderInspectionList() {
     const status = !i ? '<span class="wb-cant">Not started</span>'
       : i.status === "Submitted" ? '<span style="color:var(--success);font-weight:700;font-size:12px">✔ Submitted · ' + i.findings + ' problem(s)</span>'
       : '<span class="wb-need">' + i.done + '/' + i.total + ' groups · ' + i.findings + ' problem(s)</span>';
+    const due = m.dueAt ? (m.daysLeft < 0 ? '<span class="wb-cant">' + (-m.daysLeft) + ' day(s) late</span>' : '<span class="wb-muted">due in ' + m.daysLeft + ' day(s)</span>') : '';
+    const est = m.estimate === "Waiting approval" ? ' <span class="wb-muted">\u23F3 Admin approval</span>' : m.estimate === "Sent back" ? ' <span class="wb-cant">sent back</span>' : '';
     h += '<div class="wb-inv" style="cursor:pointer" onclick="openInspection(\'' + escHtml(m.machineNumber) + '\')"><div><b>' + escHtml(m.machineNumber) + '</b> <span class="wb-muted">' +
-      escHtml(m.model) + ' · ' + escHtml(m.bay || "-") + '</span><div>' + status + (pend ? ' <span class="wb-muted">⏳ ' + pend + ' not uploaded</span>' : '') + '</div></div><div class="wb-muted">&rsaquo;</div></div>';
+      escHtml(m.model) + ' · ' + escHtml(m.bay || "-") + '</span><div>' + status + est + ' \u00B7 ' + due + (pend ? ' <span class="wb-muted">⏳ ' + pend + ' not uploaded</span>' : '') + '</div></div><div class="wb-muted">&rsaquo;</div></div>';
   });
-  list.innerHTML = h || '<div class="notif-empty">No machines in the workshop.</div>';
+  list.innerHTML = h || '<div class="notif-empty">No machine to inspect. New machines from the inventory show here.</div>';
   inspRenderUploadBtn();
 }
 
@@ -5490,8 +5500,10 @@ function inspLocal() {
     if (a.transmission) trans = a.transmission;
     if (a.config) Object.keys(a.config).forEach(k => { cfg[k] = a.config[k]; delete cfgPre[k]; });
     if (!a.group) return;
-    groups[a.group] = { result: a.result === "OK" ? "All OK" : a.result === "NA" ? "N/A" : "Problems found", problems: (a.problems || []).length, by: currentUser, at: a.answeredAt };
-    findings = findings.filter(f => f.group !== a.group).concat((a.problems || []).map(p => ({ issueId: p.issueId, group: a.group, note: p.note || "", photos: 0, by: currentUser })));
+    const np = (a.problems || []).length + (a.others || []).length;
+    groups[a.group] = { result: np ? "Problems found" : a.result === "NA" ? "N/A" : "All OK", problems: np, by: currentUser, at: a.answeredAt, answers: a.answersOut || {} };
+    findings = findings.filter(f => f.group !== a.group).concat((a.problems || []).map(p => ({ issueId: p.issueId, group: a.group, note: p.note || "", photos: 0, by: currentUser })))
+      .concat((a.others || []).map(o => ({ issueId: o.issueId || "", group: a.group, note: o.note || "", photos: 0, by: currentUser, problem: o.text, other: true })));
     pending[a.group] = true;
   });
   if (!drive || !trans) {
@@ -5571,7 +5583,7 @@ async function renderInspection() {
     const si = route.indexOf(s);
     const open = s.groups.filter(g => !L.groups[g]), done = s.groups.filter(g => L.groups[g]);
     h += '<div class="wb-section insp-stop"><span>' + escHtml(s.stop) + ' <span class="wb-muted">' + done.length + '/' + s.groups.length + '</span></span>' +
-      (!L.submitted ? '<button class="btn btn-outline wb-small" onclick="inspStopOK(' + si + ')">\u2714 All OK here</button>' : '') + '</div>';
+      '</div>';
     open.forEach(g => { h += groupHtml(g); });
     done.forEach(g => { h += groupHtml(g); });
   });
@@ -5627,41 +5639,81 @@ async function inspOpenGroup(g) {
   const L = inspLocal();
   if (!L.drive || !L.trans) { showToast("Choose drive and transmission first."); return; }
   const allPts = inspPack.points.filter(p => p.group === g && inspApplies(p, L.drive, L.trans));
-  const pts = allPts.filter(p => inspCfgOk(p, L.cfg));
-  const hiddenCfg = allPts.length - pts.length;
-  const fq = inspPack.freq || {};
-  pts.sort((a, b) => (fq[b.id] || 0) - (fq[a.id] || 0));        // most found first
+  const fit = allPts.filter(p => inspCfgOk(p, L.cfg));
+  const hiddenCfg = allPts.length - fit.length;
+  const pts = fit.filter(p => p.list !== "Other");          // must be answered one by one
+  const otherPts = fit.filter(p => p.list === "Other");     // rare problems: pick from the list when found
   const found = {};
-  L.findings.filter(f => f.group === g).forEach(f => found[f.issueId] = f);
-  inspGroupCtx = { group: g, openedAt: Date.now() };
+  L.findings.filter(f => f.group === g && !f.other).forEach(f => found[f.issueId] = f);
+  const prevAns = (L.groups[g] && L.groups[g].answers) || {};
+  const ans = {};
+  (prevAns.OK || []).forEach(id => ans[id] = "OK"); (prevAns.NA || []).forEach(id => ans[id] = "NA");
+  pts.forEach(p => { if (found[p.id]) ans[p.id] = "P"; });
+  const others = L.findings.filter(f => f.group === g && (f.other || (found[f.issueId] && otherPts.some(o => o.id === f.issueId))))
+    .map(f => ({ issueId: f.issueId || "", text: f.problem || ((otherPts.filter(o => o.id === f.issueId)[0] || {}).problem) || "", note: (f.note || "").replace(/^Other: (new problem( - )?)?/, "") }));
+  otherPts.forEach(o => { delete ans[o.id]; });
+  inspGroupCtx = { group: g, openedAt: Date.now(), ans: ans, notes: {}, others: others, pts: pts, otherPts: otherPts };
+  pts.forEach(p => { if (found[p.id]) inspGroupCtx.notes[p.id] = found[p.id].note || ""; });
+  inspRenderGroup(hiddenCfg);
+  document.getElementById("wb-sheet").classList.add("show");
+}
+async function inspRenderGroup(hiddenCfg) {
+  const c = inspGroupCtx, g = c.group, L = inspLocal();
   const waitingPhotos = (await inspPhotosWaiting()).filter(p => p.machine === inspMachine);
   const cnt = id => L.st.photos.filter(p => p.kind === "Problem" && p.key === id).length + waitingPhotos.filter(p => p.kind === "finding" && p.key === id).length;
   const lock = L.submitted ? " disabled" : "";
-  let h = '<h3>' + escHtml(g) + '</h3><div class="wb-muted">Tick every problem you find. Nothing wrong? Tap All OK.' +
+  const done = c.pts.filter(p => c.ans[p.id]).length;
+  let h = '<h3>' + escHtml(g) + '</h3><div class="wb-muted">Answer every point: ⚠ Problem, ✔ OK or N/A (not on this machine).' +
     (hiddenCfg ? ' ' + hiddenCfg + ' point(s) hidden - not on this machine\'s configuration.' : '') + '</div>';
-  const fold = inspPack.foldRare && !L.submitted;
-  let rareOpen = false;
-  pts.forEach((p, i) => {
-    const f = found[p.id];
-    const need = inspPhotoNeeded(p);
-    const rare = fold && !(fq[p.id] > 0) && !f;
-    if (rare && !rareOpen) {
-      const nr = pts.filter(x => !(fq[x.id] > 0) && !found[x.id]).length;
-      h += '<a href="#" class="insp-more" onclick="this.nextElementSibling.style.display=\'block\';this.style.display=\'none\';return false">+ ' + nr + ' more problem(s) - never found in the last ' + inspPack.freqInspections + ' inspections</a><div style="display:none">';
-      rareOpen = true;
-    }
-    h += '<div class="insp-pt"><label class="wb-check" style="margin:0 !important"><input type="checkbox" class="insp-cb" data-id="' + p.id + '"' + (f ? " checked" : "") + lock +
-      ' onchange="this.closest(\'.insp-pt\').querySelector(\'.insp-extra\').style.display=this.checked?\'block\':\'none\'"> <span>' + escHtml(p.problem) +
-      ' <span class="wb-muted">' + escHtml(p.prio) + (p.value ? ' · ~Rs ' + p.value.toLocaleString("en-IN") : '') + '</span></span></label>' +
-      '<div class="insp-extra" style="display:' + (f ? "block" : "none") + '"><input type="text" class="insp-note" maxlength="200" placeholder="Note (optional)" value="' + escHtml(f ? f.note : "") + '"' + lock + '>' +
-      '<button class="btn btn-outline wb-small" style="margin-top:6px !important"' + lock + ' onclick="inspTakePhoto(\'finding\',\'' + p.id + '\')">📷 Photo (' + cnt(p.id) + '/' + inspPack.maxPhotos + ')' +
-      (need ? ' · required' : '') + '</button></div></div>';
+  c.pts.forEach(p => {
+    const a = c.ans[p.id] || "", need = inspPhotoNeeded(p), id = escAttr(JSON.stringify(p.id));
+    h += '<div class="insp-pt3' + (a ? ' ans-' + a : '') + '"><div class="insp-pt3-t">' + escHtml(p.problem) + ' <span class="wb-muted">' + escHtml(p.prio) + (p.value ? ' · ~Rs ' + p.value.toLocaleString("en-IN") : '') + '</span></div>' +
+      '<div class="insp-tri">' +
+      '<button class="' + (a === "P" ? "on-p" : "") + '"' + lock + ' onclick="inspAns(' + id + ',\'P\')">⚠ Problem</button>' +
+      '<button class="' + (a === "OK" ? "on-ok" : "") + '"' + lock + ' onclick="inspAns(' + id + ',\'OK\')">✔ OK</button>' +
+      '<button class="' + (a === "NA" ? "on-na" : "") + '"' + lock + ' onclick="inspAns(' + id + ',\'NA\')">N/A</button></div>' +
+      (a === "P" ? '<input type="text" maxlength="200" placeholder="Note (optional)" value="' + escAttr(c.notes[p.id] || "") + '"' + lock + ' oninput="inspGroupCtx.notes[' + escAttr(JSON.stringify(p.id)) + ']=this.value">' +
+        '<button class="btn btn-outline wb-small" style="margin-top:6px !important"' + lock + ' onclick="inspTakePhoto(\'finding\',' + id + ')">📷 Photo (' + cnt(p.id) + '/' + inspPack.maxPhotos + ')' + (need ? ' · required' : '') + '</button>' : '') +
+      '</div>';
   });
-  if (rareOpen) h += '</div>';
-  if (!L.submitted) h += '<div class="alert" id="alert-wb-sheet"></div><div class="wb-seg"><button onclick="inspSaveGroup(\'OK\')">✔ All OK</button><button class="on" onclick="inspSaveGroup(\'Problems\')">Save problems</button></div>';
+  // OTHER: rare problems of this group (search) + a new problem typed in
+  h += '<div class="wb-section">Other problems in ' + escHtml(g) + '</div>';
+  c.others.forEach((o, i) => {
+    h += '<div class="insp-pt3 ans-P"><div class="insp-pt3-t">⚠ ' + escHtml(o.text) + (o.issueId ? '' : ' <span class="im-tag">new</span>') +
+      (!L.submitted ? ' <a href="#" onclick="inspGroupCtx.others.splice(' + i + ',1);inspRenderGroup();return false">✖</a>' : '') + '</div>' +
+      '<input type="text" maxlength="200" placeholder="Note (optional)" value="' + escAttr(o.note || "") + '"' + lock + ' oninput="inspGroupCtx.others[' + i + '].note=this.value">' +
+      (o.issueId ? '<button class="btn btn-outline wb-small" style="margin-top:6px !important"' + lock + ' onclick="inspTakePhoto(\'finding\',' + escAttr(JSON.stringify(o.issueId)) + ')">📷 Photo (' + cnt(o.issueId) + '/' + inspPack.maxPhotos + ')</button>' : '') + '</div>';
+  });
+  if (!L.submitted) {
+    h += '<div class="pc-pick"><input id="insp-oth" autocomplete="off" placeholder="Type a problem not in the list above" oninput="inspOtherSearch(this.value)" onfocus="inspOtherSearch(this.value)"' +
+      ' onblur="setTimeout(()=>{const l=document.getElementById(\'insp-oth-l\');if(l)l.style.display=\'none\'},200)"><div class="pc-pick-list" id="insp-oth-l"></div></div>';
+  }
+  if (!L.submitted) h += '<div class="alert" id="alert-wb-sheet"></div><button class="btn btn-primary" id="insp-save"' + (done < c.pts.length ? ' disabled' : '') + ' onclick="inspSaveGroup()">' +
+    (done < c.pts.length ? 'Answer all points (' + done + ' of ' + c.pts.length + ')' : 'Save group (' + (c.pts.filter(p => c.ans[p.id] === "P").length + c.others.length) + ' problem(s))') + '</button>';
   h += '<button class="btn btn-outline" onclick="wbCloseSheet()">Close</button>';
   document.getElementById("wb-sheet-body").innerHTML = h;
-  document.getElementById("wb-sheet").classList.add("show");
+}
+function inspAns(id, v) {
+  const c = inspGroupCtx;
+  c.ans[id] = v;
+  inspRenderGroup();
+}
+function inspOtherSearch(q) {
+  const c = inspGroupCtx, l = document.getElementById("insp-oth-l");
+  const t = String(q || "").trim().toLowerCase(), words = t.split(/\s+/).filter(Boolean);
+  const taken = {}; c.others.forEach(o => { if (o.issueId) taken[o.issueId] = 1; });
+  const hits = c.otherPts.filter(p => !taken[p.id] && words.every(w => p.problem.toLowerCase().indexOf(w) !== -1)).slice(0, 30);
+  let h = hits.map(p => '<div onmousedown="inspOtherAdd(' + escAttr(JSON.stringify(p.id)) + ')">' + escHtml(p.problem) + '</div>').join("");
+  const exact = c.otherPts.some(p => p.problem.toLowerCase() === t) || c.pts.some(p => p.problem.toLowerCase() === t);
+  if (t.length >= 3 && !exact) h += '<div class="add" onmousedown="inspOtherAdd(null)">+ Add as new problem: "' + escHtml(q.trim()) + '"</div>';
+  if (!h) h = '<div class="wb-muted">' + (c.otherPts.length ? 'Type to search ' + c.otherPts.length + ' other problem(s)' : 'Type the problem (at least 3 letters)') + '</div>';
+  l.innerHTML = h; l.style.display = "block";
+}
+function inspOtherAdd(id) {
+  const c = inspGroupCtx, inp = document.getElementById("insp-oth");
+  if (id) { const p = c.otherPts.filter(x => x.id === id)[0]; c.others.push({ issueId: id, text: p.problem, note: "" }); }
+  else { const t = inp.value.trim(); if (t.length < 3) return; c.others.push({ issueId: "", text: t, note: "" }); }
+  inspRenderGroup();
 }
 
 let inspStopShow = {}, inspRouteCache = [];
@@ -5681,17 +5733,18 @@ function inspStopOK(i) {
   inspUploadAll(true);
 }
 
-function inspSaveGroup(result) {
-  const probs = [];
-  document.querySelectorAll("#wb-sheet-body .insp-pt").forEach(el => {
-    const cb = el.querySelector(".insp-cb");
-    if (cb.checked) probs.push({ issueId: cb.dataset.id, note: el.querySelector(".insp-note").value.trim() });
-  });
-  if (result === "OK" && probs.length) { showAlert(document.getElementById("alert-wb-sheet"), "error", "You ticked problems - tap Save problems, or untick them for All OK."); return; }
-  if (result === "Problems" && !probs.length) { showAlert(document.getElementById("alert-wb-sheet"), "error", "Tick at least one problem, or tap All OK."); return; }
+function inspSaveGroup() {
+  const c = inspGroupCtx;
+  const left = c.pts.filter(p => !c.ans[p.id]);
+  if (left.length) { showAlert(document.getElementById("alert-wb-sheet"), "error", "Answer every point - " + left.length + " left."); return; }
+  const probs = c.pts.filter(p => c.ans[p.id] === "P").map(p => ({ issueId: p.id, note: (c.notes[p.id] || "").trim() }));
+  const answers = {}, out = { OK: [], NA: [] };
+  c.pts.forEach(p => { if (c.ans[p.id] !== "P") { answers[p.id] = c.ans[p.id]; out[c.ans[p.id]].push(p.id); } });
+  const others = c.others.map(o => ({ issueId: o.issueId || "", text: o.text, note: (o.note || "").trim() }));
+  const allNa = !probs.length && !others.length && !out.OK.length && out.NA.length;
   const q = inspQ();
-  q.push({ clientId: wbNewId(), machine: inspMachine, group: inspGroupCtx.group, result: result, problems: probs,
-    seconds: Math.round((Date.now() - inspGroupCtx.openedAt) / 1000), answeredAt: Date.now() });
+  q.push({ clientId: wbNewId(), machine: inspMachine, group: c.group, result: probs.length || others.length ? "Problems" : allNa ? "NA" : "OK", problems: probs,
+    answers: answers, answersOut: out, others: others, seconds: Math.round((Date.now() - c.openedAt) / 1000), answeredAt: Date.now() });
   inspSaveQ(q);
   wbCloseSheet();
   renderInspection();
@@ -5717,7 +5770,7 @@ async function inspPhotoChosen(inp) {
     if (ctx.kind === "finding" && already >= inspPack.maxPhotos) { showToast("Maximum " + inspPack.maxPhotos + " photos for one problem."); return; }
     await inspDbOp("readwrite", s => s.put({ clientId: wbNewId(), machine: inspMachine, kind: ctx.kind, key: ctx.key, n: already + 1, takenAt: Date.now(), base64: base64 }));
     showToast("Photo saved on the phone.");
-    if (document.getElementById("wb-sheet").classList.contains("show") && inspGroupCtx) inspOpenGroup(inspGroupCtx.group);
+    if (document.getElementById("wb-sheet").classList.contains("show") && inspGroupCtx && inspGroupCtx.pts) inspRenderGroup();
     renderInspection();
     inspUploadPhotos();
   } catch (e) { showToast("Could not read the photo: " + e.message); }
