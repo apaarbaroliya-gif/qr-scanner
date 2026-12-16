@@ -6096,7 +6096,7 @@ function imChoiceText(ch) {
   if (!ch) return "";
   if (ch.type === "Job" && ch.newProblem) return ch.newProblem + " (new problem - Admin will check)";
   if (ch.type === "Job") return imProbText(ch.issueId);
-  if (ch.type === "Used on machine (photo)") return "Used on this machine 📷";
+  if (ch.type === "Used on machine (photo)") return "Used on this machine" + (ch.photoId ? " 📷" : "");
   if (ch.type === "Not for this machine") return "Moved to machine " + ch.toMachine;
   return ch.type;
 }
@@ -6209,7 +6209,8 @@ function imPickSheet(lineId) {
       '<div class="wb-section">Not used on this machine</div>' + imOtherOpts(lineId);
   } else {
     h += '<div class="im-step">This machine has no approved inspection. What happened to this part?</div>' +
-      '<div class="im-opt" onclick="imUsedPhoto()">📷 Used on this machine - take a photo of it fitted</div>' + imOtherOpts(lineId);
+      (imUnit(f.l) > imPhotoAbove() ? '<div class="im-opt" onclick="imUsedPhoto()">📷 Used on this machine - take a photo of it fitted <span class="im-tag">' + rs(imUnit(f.l)) + ' each</span></div>'
+        : '<div class="im-opt" onclick="imUsedNoPhoto()">✔ Used on this machine</div>') + imOtherOpts(lineId);
   }
   h += (ch ? '<div class="im-opt" onclick="imClear(\'' + lineId + '\')">✖ Clear my choice</div>' : '') +
     '<button class="btn btn-outline" onclick="wbCloseSheet()">Cancel</button>';
@@ -6284,6 +6285,7 @@ function imPickOther(t) {
   }
   wbCloseSheet(); imSet(lineId, { type: t });
 }
+function imUnit(l) { return l.unit !== undefined ? l.unit : (l.amt / (l.qty || 1)); }
 function imPhotoAbove() { return imPack && imPack.photoAbove !== undefined ? imPack.photoAbove : 7500; }
 function imUsedNoPhoto() {
   const lineId = wbSheetCtx && wbSheetCtx.im; if (!lineId) return;
