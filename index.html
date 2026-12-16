@@ -6090,13 +6090,36 @@ function imChoiceText(ch) {
   return ch.type;
 }
 
+function imBundleHtml(full) {
+  const tb = (imPack && imPack.toBundle) || [];
+  const n = tb.reduce((a, g) => a + g.lines.length, 0);
+  if (!full) return n ? '<div class="wb-muted" style="margin:6px 0">\uD83D\uDCE6 ' + n + ' matched part(s) waiting for the parts room to bundle in Zoho.</div>' : '';
+  let h = '<div class="wb-section">Matched by the Workshop Manager - bundle in Zoho (' + n + ')</div>' +
+    '<div class="wb-muted">A part leaves this list when its Zoho Status changes from confirmed to bundled (checked every hour, 9:00-18:00).</div>';
+  if (!n) return h + '<div class="notif-empty">\u2705 Nothing waiting - all matched parts are bundled.</div>';
+  tb.forEach(g => {
+    const open = imOpen["b_" + g.machineNumber] !== undefined ? imOpen["b_" + g.machineNumber] : tb.length <= 3;
+    const amt = g.lines.reduce((a, l) => a + l.amt, 0);
+    h += '<div class="card im-mc"><div class="im-head" onclick="imOpen[\'b_' + escHtml(g.machineNumber) + '\']=!' + open + ';renderItemMatching()"><div><b>' + escHtml(g.machineNumber) + '</b>' +
+      '<div class="wb-muted">' + g.lines.length + ' part(s) · ' + rs(amt) + ' · from ' + escHtml(g.lines.reduce((a, l) => l.date < a ? l.date : a, "9999")) + '</div></div><div class="wb-muted">' + (open ? '▲' : '▼') + '</div></div>';
+    if (open) g.lines.forEach(l => {
+      h += '<div class="im-line"><div><b>' + escHtml(l.item) + '</b></div><div class="wb-muted">' + l.qty + ' \u00D7 \u00B7 ' + rs(l.amt) + ' \u00B7 ' + escHtml(l.order) + ' \u00B7 ' + escHtml(l.date) + ' \u00B7 Zoho: ' + escHtml(l.zst || '-') + '</div>' +
+        '<div class="im-pick done" style="cursor:default">\u2714 ' + escHtml(l.what) + '</div>' +
+        '<div class="wb-muted">by ' + escHtml(l.by) + (l.taker ? ' \u00B7 \uD83D\uDCDD ' + escHtml(l.taker) : '') + (l.pr ? ' \u00B7 ' + escHtml(l.pr) : '') + '</div></div>';
+    });
+    h += '</div>';
+  });
+  return h;
+}
+
 function renderItemMatching() {
   const p = imPack, d = imDraft();
+  if (p.partsView) { document.getElementById("im-body").innerHTML = imBundleHtml(true); return; }
   const nChosen = Object.keys(d).length;
   let h = '<div class="est-totals"><div><span>Waiting</span><b>' + p.pending + '</b></div><div><span>Late (before today)</span><b class="' + (p.overdue ? 'wb-cant' : '') + '">' + p.overdue + '</b></div></div>' +
     '<div class="wb-muted">Match yesterday\'s parts before ' + escHtml(p.deadline) + '. Matched today: ' + p.matchedToday + '</div>';
   if (!p.canMatch) h += '<div class="wb-warn">You can see the list, but only the Workshop Manager / Mech Incharge can match.</div>';
-  h += imReturnsHtml();
+  h += imReturnsHtml() + imBundleHtml(false);
   if (!p.machines.length) h += '<div class="notif-empty">✅ All parts are matched.</div>';
   p.machines.forEach(m => {
     const done = m.lines.filter(l => d[l.id]).length;
