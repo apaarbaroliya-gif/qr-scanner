@@ -4668,8 +4668,7 @@ function renderWorkshopBoard() {
   if (v.month) {
     const mo = v.month, rwm = mo.rework || {};
     html += '<div class="wb-month"><div><b>' + mo.rfs + (mo.target ? '<small style="font-size:12px;color:var(--muted)"> / ' + mo.target + '</small>' : '') + '</b><span>RFS sent out in ' + escHtml(mo.label) + (mo.target ? ' (target)' : '') + '</span></div>' +
-      '<div><b>' + (rwm.total || 0) + '</b><span>rework done \u00B7 RFS ' + (rwm.RFS || 0) + ' / Booked ' + (rwm.Booked || 0) + ' / Sold ' + (rwm.Sold || 0) + '</span></div>' +
-      '<div><b>' + (mo.rfs + (rwm.total || 0)) + '</b><span>machines sent out in total</span></div></div>';
+      wbRwTile(rwm.RFS, 'rework done \u00B7 from RFS') + wbRwTile(rwm.Booked, 'rework done \u00B7 Booked / Sold') + '</div>';
   }
   if (v.rollcall.workday && !v.rollcall.done && v.perms.rollcall) {
     html += '<div class="wb-banner ' + (v.rollcall.overdue ? "red" : "") + '" onclick="wbSwitchView(\'rollcall\')">Morning roll-call ' +
@@ -5330,6 +5329,10 @@ function wbDoBringIn() {
 }
 
 // ---------- morning roll-call ----------
+function wbRwTile(x, label) {
+  x = x || {};
+  return '<div><b>' + (x.n || 0) + '</b><span>' + label + '<br>\u23F1 ' + (x.hours || 0) + ' working hrs</span></div>';
+}
 function renderWbRollcall(v, body) {
   if (!v.perms.rollcall) { body.innerHTML = '<div class="notif-empty">Only the Workshop Manager / Mech Incharge do the roll-call.</div>'; return; }
   if (!v.machines.length) { body.innerHTML = '<div class="notif-empty">No machines in the workshop.</div>'; return; }
@@ -6037,20 +6040,18 @@ async function estSendBack() {
 
 
 // ============================================================
-// ITEM MATCHING (Phase C3) - say which PROBLEM + SOLUTION each Zoho part was used for.
+// ITEM MATCHING - say what happened to each Zoho part.
+//   Inspection approved: the PROBLEM it was used for (no solution), or Returned / Damaged / Moved.
+//   No approved inspection: Used on this machine (photo) / Returned / Damaged / Moved.
 // Choices stay on this phone until "Save all" sends them in one go.
 // ============================================================
 let imPack = null;
 const imOpen = {};
-function imDraftKey() { return "im_draft_" + (currentUser || ""); }
+function imDraftKey() { return "im_draft3_" + (currentUser || ""); }
 function imDraft() { try { return JSON.parse(localStorage.getItem(imDraftKey()) || "{}"); } catch (e) { return {}; } }
 function imSaveDraft(d) { try { localStorage.setItem(imDraftKey(), JSON.stringify(d)); } catch (e) {} }
-function imStatic() { try { return JSON.parse(localStorage.getItem("im_static2") || "{}"); } catch (e) { return {}; } }
-let imSolIdx = null, imProbIdx = null;
-function imSol(id) {
-  if (!imSolIdx) { imSolIdx = {}; (imStatic().allSols || []).forEach(s => { imSolIdx[s.sol] = s; }); }
-  return imSolIdx[id];
-}
+function imStatic() { try { return JSON.parse(localStorage.getItem("im_static3") || "{}"); } catch (e) { return {}; } }
+let imProbIdx = null;
 function imProb(id) {
   if (!imProbIdx) { imProbIdx = {}; (imStatic().allProbs || []).forEach(p => { imProbIdx[p.issue] = p; }); }
   return imProbIdx[id];
@@ -6058,41 +6059,30 @@ function imProb(id) {
 
 async function openItemMatching(force) {
   const al = document.getElementById("alert-im");
-  const c = pcacheLoad("im_pack2_" + currentUser);
+  const c = pcacheLoad("im_pack3_" + currentUser);
   if (c && c.v && !imPack) { imPack = c.v; renderItemMatching(); }
   else if (!imPack) document.getElementById("im-body").innerHTML = '<div class="notif-empty">Loading parts from Zoho...</div>';
   try {
-    const data = await callApi("getMatchPack", { force: !!force, knownSolsVersion: imStatic().solsVersion || "" });
+    const data = await callApi("getMatchPack", { force: !!force, knownProbsVersion: imStatic().probsVersion || "" });
     if (!data.success) { showAlert(al, "error", data.error || "Could not load."); return; }
     imKeepStatic(data);
-    imPack = data; pcacheSave("im_pack2_" + currentUser, data); hideAlert(al); renderItemMatching();
+    imPack = data; pcacheSave("im_pack3_" + currentUser, data); hideAlert(al); renderItemMatching();
   } catch (e) { if (!imPack) showAlert(al, "error", "No connection."); else showAlert(al, "info", "Offline - showing the last list. Your choices are kept on this phone."); }
 }
 
 function imKeepStatic(data) {
-  if (!data.allSols) return;
-  try { localStorage.setItem("im_static2", JSON.stringify({ allSols: data.allSols, allProbs: data.allProbs || [], solsVersion: data.solsVersion })); } catch (e) {}
-  imSolIdx = null; imProbIdx = null;
+  if (!data.allProbs) return;
+  try { localStorage.setItem("im_static3", JSON.stringify({ allProbs: data.allProbs, probsVersion: data.probsVersion })); } catch (e) {}
+  imProbIdx = null;
 }
 
-function imSolText(id) {
-  const s = imSol(id);
-  return s ? s.problem + " → " + s.job : id;
-}
+function imProbText(id) { const p = imProb(id); return p ? p.problem : id; }
 function imChoiceText(ch) {
   if (!ch) return "";
-  if (ch.type === "Job" && ch.newProblem) {
-    const s = imSol(ch.solutionId);
-    return ch.newProblem + " (new) \u2192 " + (ch.newJob || (s ? s.job : "?")) + " - Admin will check";
-  }
-  if (ch.type === "Job") {
-    const s = imSol(ch.solutionId), p = imProb(ch.issueId || (s && s.issue));
-    const prob = p ? p.problem : (s ? s.problem : "?");
-    if (ch.newJob) return prob + " \u2192 " + ch.newJob + " (new - Admin will check)";
-    if (s && s.issue !== (ch.issueId || s.issue)) return prob + " \u2192 " + s.job + " (Admin will check)";
-    return prob + " \u2192 " + (s ? s.job : "?");
-  }
-  if (ch.type === "Not for this machine") return "Not this machine: " + ch.note;
+  if (ch.type === "Job" && ch.newProblem) return ch.newProblem + " (new problem - Admin will check)";
+  if (ch.type === "Job") return imProbText(ch.issueId);
+  if (ch.type === "Used on machine (photo)") return "Used on this machine 📷";
+  if (ch.type === "Not for this machine") return "Moved to machine " + ch.toMachine;
   return ch.type;
 }
 
@@ -6103,24 +6093,27 @@ function renderItemMatching() {
     '<div class="wb-muted">Match yesterday\'s parts before ' + escHtml(p.deadline) + '. Matched today: ' + p.matchedToday + '</div>';
   if (!p.canMatch) h += '<div class="wb-warn">You can see the list, but only the Workshop Manager / Mech Incharge can match.</div>';
   h += imReturnsHtml();
-  if (!p.machines.length) h += '<div class="notif-empty">\u2705 All parts are matched.</div>';
+  if (!p.machines.length) h += '<div class="notif-empty">✅ All parts are matched.</div>';
   p.machines.forEach(m => {
     const done = m.lines.filter(l => d[l.id]).length;
     const amt = m.lines.reduce((a, l) => a + l.amt, 0);
     const open = imOpen[m.machineNumber] !== undefined ? imOpen[m.machineNumber] : p.machines.length <= 3;
     h += '<div class="card im-mc"><div class="im-head" onclick="imToggle(\'' + escHtml(m.machineNumber) + '\')"><div><b>' + escHtml(m.machineNumber || "No machine no.") + '</b> <span class="wb-muted">' +
-      escHtml(m.model || "") + (m.bay ? ' · ' + escHtml(m.bay) : '') + '</span><div class="wb-muted">' + m.lines.length + ' part(s) · ' + rs(amt) + ' · ' +
+      escHtml(m.model || "") + (m.bay ? ' · ' + escHtml(m.bay) : '') + '</span>' +
+      '<div class="wb-muted">' + (m.inspOk ? '✅ inspection approved' : '⚠ no approved inspection - 4 choices only') + '</div>' +
+      '<div class="wb-muted">' + m.lines.length + ' part(s) · ' + rs(amt) + ' · ' +
       '<span class="' + (done === m.lines.length ? 'im-ok' : '') + '">' + done + ' chosen</span> · from ' + escHtml(m.lines[0].date) + '</div></div><div class="wb-muted">' + (open ? '▲' : '▼') + '</div></div>';
     if (open) {
-      if (p.canMatch && m.lines.some(l => l.suggest && !d[l.id])) h += '<button class="btn btn-outline wb-small" onclick="imUseSuggestions(\'' + escHtml(m.machineNumber) + '\')">Use all suggestions</button>';
+      if (p.canMatch && m.inspOk && m.lines.some(l => l.suggest && !d[l.id])) h += '<button class="btn btn-outline wb-small" onclick="imUseSuggestions(\'' + escHtml(m.machineNumber) + '\')">Use all suggestions</button>';
       m.lines.forEach(l => {
         const ch = d[l.id];
-        h += '<div class="im-line ' + (ch ? 'chosen' : (l.date < p.today ? 'late' : '')) + '"><div><b>' + escHtml(l.item) + '</b></div><div class="wb-muted">' + l.qty + ' \u00D7 \u00B7 ' + rs(l.amt) + ' \u00B7 ' + escHtml(l.order) + ' \u00B7 ' + escHtml(l.date) + '</div>' +
-          (l.by ? '<div class="im-by">\uD83D\uDCDD ' + escHtml(l.by) + '</div>' : '') +
-          (l.rejected ? '<div class="wb-warn">Parts room rejected your return: ' + escHtml(l.rejected) + ' - match it again</div>' : '');
+        h += '<div class="im-line ' + (ch ? 'chosen' : (l.date < p.today ? 'late' : '')) + '"><div><b>' + escHtml(l.item) + '</b></div><div class="wb-muted">' + l.qty + ' × · ' + rs(l.amt) + ' · ' + escHtml(l.order) + ' · ' + escHtml(l.date) + '</div>' +
+          (l.by ? '<div class="im-by">📝 ' + escHtml(l.by) + '</div>' : '') +
+          (l.rejected ? '<div class="wb-warn">Parts room rejected it: ' + escHtml(l.rejected) + ' - match it again</div>' : '');
         if (p.canMatch) {
           if (ch) h += '<div class="im-pick done" onclick="imPickSheet(\'' + l.id + '\')">✔ ' + escHtml(imChoiceText(ch)) + '<span class="wb-muted"> · change</span></div>';
-          else h += '<div class="im-pick" onclick="imPickSheet(\'' + l.id + '\')">' + (l.suggest ? '⭐ Suggested: ' + escHtml(imSolText(l.suggest)) + '<span class="wb-muted"> · tap to choose</span>' : 'Choose problem → solution…') + '</div>';
+          else h += '<div class="im-pick" onclick="imPickSheet(\'' + l.id + '\')">' + (l.suggest ? '⭐ Suggested: ' + escHtml(imProbText(l.suggest)) + '<span class="wb-muted"> · tap to choose</span>' :
+            (m.inspOk ? 'Choose the problem…' : 'Choose what happened to this part…')) + '</div>';
         }
         h += '</div>';
       });
@@ -6149,31 +6142,42 @@ function imSet(lineId, ch) {
 function imClear(lineId) { const d = imDraft(); delete d[lineId]; imSaveDraft(d); wbCloseSheet(); renderItemMatching(); }
 function imUseSuggestions(mn) {
   const m = imPack.machines.find(x => x.machineNumber === mn); const d = imDraft();
-  m.lines.forEach(l => { const sg = imSol(l.suggest); if (sg && !d[l.id]) d[l.id] = { type: "Job", issueId: sg.issue, solutionId: l.suggest, suggested: l.suggest, clientId: imNewCid() }; });
+  m.lines.forEach(l => { if (l.suggest && imProb(l.suggest) && !d[l.id]) d[l.id] = { type: "Job", issueId: l.suggest, suggested: l.suggest, clientId: imNewCid() }; });
   imSaveDraft(d); renderItemMatching();
 }
 
-// ---------- the picker. Step 1: problem. Step 2: solution (this problem's, any other, or type new) ----------
+// ---------- the picker ----------
+function imOtherOpts(lineId) {
+  return '<div class="im-opt" onclick="imPickOther(\'Returned to store\')">↩ Returned to store</div>' +
+    '<div class="im-opt" onclick="imPickOther(\'Damaged / faulty\')">⚠ Damaged / faulty</div>' +
+    '<div class="im-opt" onclick="imPickOther(\'Not for this machine\')">↪ Moved to another machine…</div>' +
+    '<div class="wb-muted">These go to the parts room to confirm and correct in Zoho.</div>';
+}
 function imPickSheet(lineId) {
   wbSheetCtx = { im: lineId };
   const f = imFind(lineId);
   const ch = imDraft()[lineId];
-  document.getElementById("wb-sheet-body").innerHTML = '<h3>' + escHtml(f.l.item) + '</h3><div class="wb-muted">' + f.l.qty + ' × · ' + rs(f.l.amt) + ' · machine ' + escHtml(f.m.machineNumber) + '</div>' +
-    '<div class="im-step">Step 1 of 2: which <b>problem</b> was this part for?</div>' +
-    '<input id="im-q" class="im-q" placeholder="Search problem, e.g. fuel leak, hub play, seal" oninput="imProbList()" autocomplete="off">' +
-    '<div id="im-opts"></div>' +
-    '<div class="wb-section">Problem not in the list?</div>' +
-    '<input id="im-np" placeholder="Type the new problem, e.g. Cabin mounting loose" autocomplete="off">' +
-    '<div class="im-new"><select id="im-ns"><option value="">Section\u2026</option>' + (imPack.sections || []).map(x => '<option>' + escHtml(x) + '</option>').join("") +
-    '</select><button class="btn btn-outline wb-small" onclick="imNewProbNext()">Next \u203A</button></div>' +
-    '<div class="wb-muted">A new problem is sent to Admin to check and add to the Master.</div>' +
-    '<div class="wb-section">Other</div>' +
-    '<div class="im-opt" onclick="imPickOther(\'Not for this machine\')">↪ Not for this machine…</div>' +
-    '<div class="im-opt" onclick="imPickOther(\'Returned to store\')">↩ Returned to store</div>' +
-    (ch ? '<div class="im-opt" onclick="imClear(\'' + lineId + '\')">✖ Clear my choice</div>' : '') +
+  let h = '<h3>' + escHtml(f.l.item) + '</h3><div class="wb-muted">' + f.l.qty + ' × · ' + rs(f.l.amt) + ' · machine ' + escHtml(f.m.machineNumber) + '</div>' +
+    '<div class="alert" id="alert-im-sheet"></div>';
+  if (f.m.inspOk) {
+    h += '<div class="im-step">Which <b>problem</b> was this part used for?</div>' +
+      '<input id="im-q" class="im-q" placeholder="Search problem, e.g. fuel leak, hub play, seal" oninput="imProbList()" autocomplete="off">' +
+      '<div id="im-opts"></div>' +
+      '<div class="wb-section">Problem not in the list?</div>' +
+      '<input id="im-np" placeholder="Type the new problem, e.g. Cabin mounting loose" autocomplete="off">' +
+      '<div class="im-new"><select id="im-ns"><option value="">Section…</option>' + (imPack.sections || []).map(x => '<option>' + escHtml(x) + '</option>').join("") +
+      '</select><button class="btn btn-outline wb-small" onclick="imNewProbNext()">Use</button></div>' +
+      '<div class="wb-muted">A new problem is sent to the Admin to approve (Alerts).</div>' +
+      '<div class="wb-section">Not used on this machine</div>' + imOtherOpts(lineId);
+  } else {
+    h += '<div class="im-step">This machine has no approved inspection. What happened to this part?</div>' +
+      '<div class="im-opt" onclick="imUsedPhoto()">📷 Used on this machine - take a photo of it fitted</div>' + imOtherOpts(lineId);
+  }
+  h += (ch ? '<div class="im-opt" onclick="imClear(\'' + lineId + '\')">✖ Clear my choice</div>' : '') +
     '<button class="btn btn-outline" onclick="wbCloseSheet()">Cancel</button>';
+  document.getElementById("wb-sheet-body").innerHTML = h;
   document.getElementById("wb-sheet").classList.add("show");
-  imProbList();
+  if (f.m.inspOk) imProbList();
 }
 
 function imWords(id) { return (document.getElementById(id).value || "").toLowerCase().split(/\s+/).filter(String); }
@@ -6193,112 +6197,76 @@ function imProbList() {
   const words = imWords("im-q");
   const hit = txt => imHit(words, txt);
   let h = "";
-  const sug = imSol(f.l.suggest);
-  if (sug && hit(sug.problem + " " + sug.job + " " + sug.section)) {
-    h += '<div class="wb-section">Suggested (same part used before)</div><div class="im-opt" onclick="imPickSol(\'' + sug.issue + '\',\'' + sug.sol + '\')"><b>' + escHtml(sug.problem) +
-      '</b> <span class="im-tag">⭐ one tap</span><div class="wb-muted">→ ' + escHtml(sug.job) + '</div></div>';
-  }
+  const sug = imProb(f.l.suggest);
+  if (sug && hit(sug.problem + " " + sug.section)) h += '<div class="wb-section">Suggested (same part used before)</div>' + imProbHtml(sug, "⭐ one tap");
   const shown = {}, mine = [];
-  f.m.sols.forEach(x => { if (!shown[x.issue]) { shown[x.issue] = true; const p = imProb(x.issue); if (p && hit(p.problem + " " + p.section)) mine.push(Object.assign({ from: x.from }, p)); } });
-  if (mine.length) h += '<div class="wb-section">This machine\'s problems</div>' + mine.map(p => imProbHtml(p, p.from === "Other way to fix" ? "" : p.from)).join("");
+  if (sug) shown[sug.issue] = true;
+  (f.m.probs || []).forEach(x => { if (!shown[x.issue]) { shown[x.issue] = true; const p = imProb(x.issue); if (p && hit(p.problem + " " + p.section)) mine.push(Object.assign({ from: x.from }, p)); } });
+  if (mine.length) h += '<div class="wb-section">This machine\'s problems</div>' + mine.map(p => imProbHtml(p, p.from)).join("");
   if (words.length) {
     const all = (imStatic().allProbs || []).filter(p => !shown[p.issue] && hit(p.problem + " " + p.section));
     h += '<div class="wb-section">All problems (' + all.length + ')</div>' + (all.length ? all.slice(0, 40).map(p => imProbHtml(p, "")).join("") +
-      (all.length > 40 ? '<div class="wb-muted">Type more words to see fewer…</div>' : '') : '<div class="wb-muted">Nothing found. Try another word.</div>');
-    const np = (imPack.reqs || []).filter(r => r.kind === "New problem" && hit(r.problem + " " + r.section));
+      (all.length > 40 ? '<div class="wb-muted">Type more words to see fewer…</div>' : '') : '<div class="wb-muted">Nothing found. Try another word, or add it as a new problem below.</div>');
+    const np = (imPack.reqs || []).filter(r => hit(r.problem + " " + r.section));
     if (np.length) h += '<div class="wb-section">New problems typed by others (waiting for Admin)</div>' + np.map(r =>
-      '<div class="im-opt" onclick="imNewProbStep(' + escAttr(JSON.stringify(r.problem)) + ',' + escAttr(JSON.stringify(r.section)) + ')"><b>' + escHtml(r.problem) + '</b> <span class="im-tag">new</span><div class="wb-muted">' + escHtml(r.section) + ' \u203A</div></div>').join("");
+      '<div class="im-opt" onclick="imPickNewProb(' + escAttr(JSON.stringify(r.problem)) + ',' + escAttr(JSON.stringify(r.section)) + ')"><b>' + escHtml(r.problem) + '</b> <span class="im-tag">new</span><div class="wb-muted">' + escHtml(r.section) + '</div></div>').join("");
   } else {
-    h += '<div class="wb-muted" style="margin:8px 0">' + (mine.length ? 'Not in the list? ' : 'This machine has no inspection problems yet. ') + 'Type to search all problems. A problem not in the inspection is added as "Found later".</div>';
+    h += '<div class="wb-muted" style="margin:8px 0">Not in the list? Type to search all problems. A problem not in the inspection is added as "Found later".</div>';
   }
   document.getElementById("im-opts").innerHTML = h;
 }
 function imProbHtml(p, tag) {
-  return '<div class="im-opt" onclick="imSolSheet(\'' + p.issue + '\')"><b>' + escHtml(p.problem) + '</b>' + (tag ? ' <span class="im-tag">' + escHtml(tag) + '</span>' : '') +
-    '<div class="wb-muted">' + escHtml(p.section) + ' ›</div></div>';
+  return '<div class="im-opt" onclick="imPickProb(\'' + p.issue + '\')"><b>' + escHtml(p.problem) + '</b>' + (tag ? ' <span class="im-tag">' + escHtml(tag) + '</span>' : '') +
+    '<div class="wb-muted">' + escHtml(p.section) + '</div></div>';
 }
-
+function imPickProb(issue) {
+  const lineId = wbSheetCtx && wbSheetCtx.im; if (!lineId) return;
+  wbCloseSheet(); imSet(lineId, { type: "Job", issueId: issue });
+}
 function imNewProbNext() {
   const t = (document.getElementById("im-np").value || "").replace(/\s+/g, " ").trim();
   const sec = document.getElementById("im-ns").value;
   if (t.length < 4) { document.getElementById("im-np").focus(); return; }
   if (!sec) { showToast("Pick the section of the new problem."); document.getElementById("im-ns").focus(); return; }
-  imNewProbStep(t, sec);
+  imPickNewProb(t, sec);
 }
-function imNewProbStep(text, section) {
-  if (!wbSheetCtx) return;
-  wbSheetCtx.newProblem = { text: text, section: section };
-  imSolSheet(null);
-}
-function imSolSheet(issue) {
+function imPickNewProb(text, section) {
   const lineId = wbSheetCtx && wbSheetCtx.im; if (!lineId) return;
-  wbSheetCtx.issue = issue;
-  if (issue) wbSheetCtx.newProblem = null;
-  const np = wbSheetCtx.newProblem;
-  const f = imFind(lineId), p = issue ? (imProb(issue) || { problem: issue, section: "" }) : { problem: np.text, section: np.section };
-  document.getElementById("wb-sheet-body").innerHTML = '<h3>' + escHtml(p.problem) + (np ? ' <span class="im-tag">new problem</span>' : '') + '</h3><div class="wb-muted">' + escHtml(p.section) + ' \u00B7 part: ' + escHtml(f.l.item) + '</div>' +
-    '<div class="im-step">Step 2 of 2: what was <b>done</b> to fix it?</div>' +
-    '<input id="im-q2" class="im-q" placeholder="Search any solution, e.g. banjo washer, hose, bearing" oninput="imSolList()" autocomplete="off">' +
-    '<div id="im-opts2"></div>' +
-    '<div class="wb-section">Not in the list?</div>' +
-    '<div class="im-new"><input id="im-new" placeholder="Type the new solution, e.g. Banjo washer change" autocomplete="off"><button class="btn btn-outline wb-small" onclick="imPickNew()">Use</button></div>' +
-    '<div class="wb-muted">A new ' + (np ? 'problem and solution are' : 'solution is') + ' sent to Admin to check and add to the Master.</div>' +
-    '<button class="btn btn-outline" onclick="imPickSheet(\'' + lineId + '\')">\u2190 Back to problems</button>';
-  imSolList();
-}
-function imSolList() {
-  const ctx = wbSheetCtx; if (!ctx || (!ctx.issue && !ctx.newProblem)) return;
-  const f = imFind(ctx.im);
-  const words = imWords("im-q2");
-  const hit = txt => imHit(words, txt);
-  const tagOf = {};
-  f.m.sols.forEach(x => { if (x.from !== "Other way to fix") tagOf[x.sol] = x.from; });
-  const own = ctx.issue ? (imStatic().allSols || []).filter(s => s.issue === ctx.issue && hit(s.job + " " + s.level)) : [];
-  let h = ctx.newProblem ? '' : '<div class="wb-section">Ways to fix this problem (Master)</div>' + (own.length ? own.map(s =>
-    '<div class="im-opt" onclick="imPickSol(\'' + ctx.issue + '\',\'' + s.sol + '\')"><b>' + escHtml(s.job) + '</b>' + (tagOf[s.sol] ? ' <span class="im-tag">' + escHtml(tagOf[s.sol]) + '</span>' : '') +
-    '<div class="wb-muted">' + escHtml(s.level) + (s.def ? ' · default' : '') + '</div></div>').join("") : '<div class="wb-muted">None' + (words.length ? ' matching your search' : '') + '.</div>');
-  const reqs = (imPack.reqs || []).filter(r => (ctx.issue ? r.issue === ctx.issue : (r.kind === "New problem" && r.problem.toLowerCase() === ctx.newProblem.text.toLowerCase())) && hit(r.job));
-  if (reqs.length) h += '<div class="wb-section">Typed by others (waiting for Admin)</div>' + reqs.map(r =>
-    '<div class="im-opt" onclick="imPickText(' + escAttr(JSON.stringify(r.job)).replace(/'/g, "&#39;") + ')"><b>' + escHtml(r.job) + '</b> <span class="im-tag">new</span></div>').join("");
-  if (words.length) {
-    const seen = {};
-    own.forEach(s => { seen[s.job.toLowerCase()] = true; });
-    const others = (imStatic().allSols || []).filter(s => (!ctx.issue || s.issue !== ctx.issue) && hit(s.job) && !seen[s.job.toLowerCase()] && (seen[s.job.toLowerCase()] = true));
-    h += '<div class="wb-section">Solutions used for other problems (' + others.length + ')</div>' + (others.length ? others.slice(0, 30).map(s =>
-      '<div class="im-opt" onclick="imPickSol(\'' + ctx.issue + '\',\'' + s.sol + '\')"><b>' + escHtml(s.job) + '</b><div class="wb-muted">used for: ' + escHtml(s.problem) + '</div></div>').join("") +
-      (others.length > 30 ? '<div class="wb-muted">Type more words to see fewer…</div>' : '') : '<div class="wb-muted">Nothing found - type it below as a new solution.</div>');
-  } else {
-    h += '<div class="wb-muted" style="margin:8px 0">' + (ctx.newProblem ? 'Type in the search box to find a solution already in the Master, or type a new one below.' : 'The same solution can be used for many problems: type in the search box to find solutions used for other problems.') + '</div>';
-  }
-  document.getElementById("im-opts2").innerHTML = h;
-}
-
-function imPickSol(issue, solId) {
-  const ctx = wbSheetCtx || {}; const lineId = ctx.im, np = ctx.newProblem; wbCloseSheet();
-  if (!lineId) return;
-  if (np && (!issue || issue === "null")) imSet(lineId, { type: "Job", newProblem: np.text, section: np.section, solutionId: solId });
-  else imSet(lineId, { type: "Job", issueId: issue, solutionId: solId });
-}
-function imPickText(text) {
-  const ctx = wbSheetCtx; if (!ctx) return;
-  const lineId = ctx.im, issue = ctx.issue, np = ctx.newProblem; wbCloseSheet();
-  if (np && !issue) imSet(lineId, { type: "Job", newProblem: np.text, section: np.section, newJob: text });
-  else imSet(lineId, { type: "Job", issueId: issue, newJob: text });
-}
-function imPickNew() {
-  const t = (document.getElementById("im-new").value || "").replace(/\s+/g, " ").trim();
-  if (t.length < 4) { document.getElementById("im-new").focus(); return; }
-  imPickText(t);
+  wbCloseSheet(); imSet(lineId, { type: "Job", newProblem: text, section: section });
 }
 function imPickOther(t) {
   const lineId = wbSheetCtx && wbSheetCtx.im;
   if (!lineId) return;
   if (t === "Not for this machine") {
-    const n = prompt("Which machine was this part really for? (machine number or note)");
-    if (!n || n.trim().length < 3) return;
-    wbCloseSheet(); return imSet(lineId, { type: t, note: n.trim() });
+    const f = imFind(lineId);
+    const n = (prompt("Which machine was this part moved to? (7-digit machine number)") || "").trim();
+    if (!n) return;
+    if (!/^\d{7}$/.test(n) || n === f.m.machineNumber) { showAlert(document.getElementById("alert-im-sheet"), "error", "Write the 7-digit number of the other machine."); return; }
+    wbCloseSheet(); return imSet(lineId, { type: t, toMachine: n });
   }
   wbCloseSheet(); imSet(lineId, { type: t });
+}
+// "Used on this machine": the photo is uploaded right away, the choice keeps its file id
+function imUsedPhoto() {
+  let inp = document.getElementById("im-cam");
+  if (!inp) {
+    inp = document.createElement("input"); inp.type = "file"; inp.accept = "image/*"; inp.setAttribute("capture", "environment");
+    inp.id = "im-cam"; inp.style.display = "none"; inp.onchange = () => imUsedChosen(inp); document.body.appendChild(inp);
+  }
+  inp.value = ""; inp.click();
+}
+async function imUsedChosen(inp) {
+  const f = inp.files && inp.files[0];
+  const lineId = wbSheetCtx && wbSheetCtx.im;
+  if (!f || !lineId) return;
+  showBusyOverlay();
+  try {
+    const base64 = await inspCompress(f);
+    const r = await callApi("uploadMatchPhoto", { lineId: lineId, base64: base64, clientId: imNewCid() });
+    if (!r.success) { showAlert(document.getElementById("alert-im-sheet"), "error", r.error || "Photo not saved."); return; }
+    wbCloseSheet(); imSet(lineId, { type: "Used on machine (photo)", photoId: r.fileId });
+  } catch (e) { showAlert(document.getElementById("alert-im-sheet"), "error", "No connection - photo not saved. Try again."); }
+  finally { hideBusyOverlay(); }
 }
 
 async function imSaveAll() {
@@ -6308,7 +6276,7 @@ async function imSaveAll() {
   const al = document.getElementById("alert-im");
   showBusyOverlay();
   try {
-    const data = await callApi("syncMatches", { matches: list, knownSolsVersion: imStatic().solsVersion || "" });
+    const data = await callApi("syncMatches", { matches: list, knownProbsVersion: imStatic().probsVersion || "" });
     if (!data.success) { showAlert(al, "error", data.error || "Could not save."); return; }
     const byCid = {};
     (data.results || []).forEach(r => { byCid[r.clientId] = r; });
@@ -6316,7 +6284,7 @@ async function imSaveAll() {
     Object.keys(d).forEach(id => { const r = byCid[d[id].clientId]; if (r && r.ok) { if (r.type === "Extra work") extra++; delete d[id]; } else if (r && r.error) errs.push(r.error); });
     imSaveDraft(d);
     imKeepStatic(data);
-    imPack = data; pcacheSave("im_pack2_" + currentUser, data); renderItemMatching();
+    imPack = data; pcacheSave("im_pack3_" + currentUser, data); renderItemMatching();
     if (errs.length) showAlert(al, "error", errs.join("\n")); else { hideAlert(al); showToast("Saved " + list.length + " part(s)." + (extra ? " " + extra + " added to the inspection as found later." : "")); }
     loadNotifications(true);
   } catch (e) { showAlert(al, "error", "No connection - your choices are kept on this phone. Try Save all again later."); }
@@ -6745,7 +6713,8 @@ function renderPartsReturn() {
   p.waiting.forEach(x => {
     h += '<div class="card sr-card' + (x.late ? ' pr-late' : '') + '"><div><b>' + escHtml(x.item) + '</b></div>' +
       '<div class="wb-muted">' + x.qty + ' × · ' + rs(x.amt) + ' · ' + escHtml(x.order) + ' · issued to ' + escHtml(x.mn) + '</div>' +
-      '<div style="margin:4px 0">' + (x.type === "Returned to store" ? '↩ <b>Returned to store</b>' : '↪ <b>Not for this machine</b>: ' + escHtml(x.note)) + '</div>' +
+      '<div style="margin:4px 0">' + (x.type === "Returned to store" ? '↩ <b>Returned to store</b>' : x.type === "Damaged / faulty" ? '⚠ <b>Damaged / faulty</b>' + (x.note ? ': ' + escHtml(x.note) : '') : '↪ <b>' + escHtml(x.note || 'Moved to another machine') + '</b>') + '</div>' +
+      '<div class="wb-muted">After confirming, correct it in Zoho.</div>' +
       '<div class="' + (x.late ? 'wb-cant' : 'wb-muted') + '">by ' + escHtml(x.by) + ' · ' + prAgo(x.minutes) + ' ago' + (x.late ? ' · LATE' : ' · ' + x.left + ' min left') +
       (x.reminded ? ' · 🔔 Workshop Manager is asking' : '') + '</div>';
     if (p.canDecide) h += '<div class="sr-row"><div><button class="btn btn-success" onclick="prDecide(\'' + x.lineId + '\',\'confirm\')">✔ Confirm</button></div>' +
@@ -7249,7 +7218,7 @@ function imReturnsHtml() {
   const late = r.filter(x => x.late);
   return '<div class="wb-section">Waiting for parts room (' + r.length + ')</div>' + r.map(x =>
     '<div class="wb-inv' + (x.late ? ' pr-late' : '') + '"><div><b>' + escHtml(x.item) + '</b> <span class="wb-muted">' + escHtml(x.mn) + '</span><div class="' + (x.late ? 'wb-cant' : 'wb-muted') + '">' +
-    escHtml(x.type) + ' · ' + (x.late ? 'not confirmed for ' + prAgo(x.minutes) + ' - call the parts room' : x.left + ' min left') + (x.reminded ? ' · reminded' : '') + '</div></div></div>').join("") +
+    escHtml(x.type === "Not for this machine" ? (x.note || "Moved to another machine") : x.type) + ' · ' + (x.late ? 'not confirmed for ' + prAgo(x.minutes) + ' - call the parts room' : x.left + ' min left') + (x.reminded ? ' · reminded' : '') + '</div></div></div>').join("") +
     (late.length ? '<button class="btn btn-outline wb-small" onclick="imRemind()">🔔 Remind parts room (' + late.length + ')</button>' : '');
 }
 async function imRemind() {
