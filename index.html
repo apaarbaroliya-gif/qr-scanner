@@ -1549,7 +1549,7 @@ function renderHome() {
   grid.innerHTML = "";
   // modules taken out of the app (the server also refuses them)
   const REMOVED = ["Machine Dashboard", "Add Machine Details", "PDI Viewer", "Audit", "Upload Invoices", "Invoice Status", "Zoho Sync",
-    "Machine Movement Overview", "Machine Movement", "Machine PDI"];
+    "Machine Movement Overview", "Machine Movement", "Machine PDI", "Inventory"];
   currentModules = currentModules.filter(m => REMOVED.indexOf(m) === -1);
   currentModules.forEach(mod => {
     const meta = MODULE_META[mod] || { icon: "&#128196;", desc: "" };
@@ -3464,6 +3464,16 @@ function renderInventoryList(rows) {
   window._inventoryRows = rows; // for copy handler
 }
 
+function wbCopyInv(mn) {
+  const r = (wbBoard && wbBoard.inventory || []).filter(x => x.machineNumber === mn)[0];
+  if (!r) return;
+  const text = "Machine Number: " + r.machineNumber + "\nRC No: " + (r.rcNo || "-") +
+    "\nYOM: " + (r.yom || "-") + "\nModel: " + (r.model || "-") + "\nHP: " + (r.hp || "-") + (r.stockIn ? "\nStock In Date: " + r.stockIn : "");
+  if (navigator.clipboard && navigator.clipboard.writeText) {
+    navigator.clipboard.writeText(text).then(() => showToast("Copied " + mn + " details.")).catch(() => showToast("Could not copy."));
+  } else showToast("Copy not supported on this browser.");
+}
+
 function copyInventoryRow(idx) {
   const r = window._inventoryRows[idx];
   if (!r) return;
@@ -4736,8 +4746,9 @@ function renderWorkshopBoard() {
     '<div class="wb-inv"><div><b>' + escHtml(m.machineNumber) + '</b>' + wbPrioChip(m) + ' <span class="wb-muted">' + escHtml(m.model) + ' \u00B7 ' + escHtml(m.rcNo) + '</span>' +
     (m.daysWaiting != null ? '<div class="wb-muted">' + m.daysWaiting + ' days since stock-in' + (m.prioDays ? ' \u00B7 Purchase TAT ' + m.prioDays + ' d' : '') + '</div>' : '') +
     (m.needsType ? '<div class="wb-need">\u23F3 queued for ' + escHtml(m.needsType) + '</div>' : '') + '</div>' +
-    (v.perms.bringIn ? '<div style="display:flex;gap:6px"><button class="btn btn-outline wb-small" onclick="wbOpenRequest(\'' + escHtml(m.machineNumber) + '\',true)">Queue</button>' +
-      '<button class="btn btn-outline wb-small" onclick="wbOpenBringIn(\'' + escHtml(m.machineNumber) + '\')">Bring in</button></div>' : '') +
+    '<div style="display:flex;gap:6px;flex-wrap:wrap;justify-content:flex-end"><button class="btn btn-outline wb-small" onclick="wbCopyInv(\'' + escHtml(m.machineNumber) + '\')">Copy details</button>' +
+    (v.perms.bringIn ? '<button class="btn btn-outline wb-small" onclick="wbOpenRequest(\'' + escHtml(m.machineNumber) + '\',true)">Queue</button>' +
+      '<button class="btn btn-outline wb-small" onclick="wbOpenBringIn(\'' + escHtml(m.machineNumber) + '\')">Bring in</button>' : '') + '</div>' +
     '</div>').join("") : '<div class="wb-empty-line">None</div>';
   html += '<div class="task-count-text">Your role: ' + escHtml(v.role || "-") + (wbBoard.serverTime ? ' · board from ' + new Date(wbBoard.serverTime).toLocaleTimeString("en-IN", { hour: "2-digit", minute: "2-digit" }) : '') + '</div>';
   body.innerHTML = html;
@@ -6272,6 +6283,11 @@ function imPickOther(t) {
     wbCloseSheet(); return imSet(lineId, { type: t, toMachine: n });
   }
   wbCloseSheet(); imSet(lineId, { type: t });
+}
+function imPhotoAbove() { return imPack && imPack.photoAbove !== undefined ? imPack.photoAbove : 7500; }
+function imUsedNoPhoto() {
+  const lineId = wbSheetCtx && wbSheetCtx.im; if (!lineId) return;
+  wbCloseSheet(); imSet(lineId, { type: "Used on machine (photo)" });
 }
 // "Used on this machine": the photo is uploaded right away, the choice keeps its file id
 function imUsedPhoto() {
