@@ -5678,7 +5678,26 @@ function inspApplies(p, drive, trans, cfg) {
   if (p.trans && p.trans !== "All" && p.trans.toUpperCase() !== (trans || "Manual").toUpperCase()) return false;
   return true;
 }
-function inspPhotoNeeded(p) { return p.photo && p.value > (inspPack.photoMinValue || 1000); }
+function inspPhotoNeeded(p) { return false; }   // photos are optional for now (17 Dec 2026)
+// Photo button + "N/A" for one problem. After N/A the photo button is not shown again.
+function inspPhotoBtns(key, n, lock) {
+  const L = inspLocal(), k = escAttr(JSON.stringify(key));
+  if (L.st.photos.some(p => p.kind === "No photo" && p.key === key)) return '<div class="wb-muted" style="margin-top:6px">📷 Photo: N/A</div>';
+  return '<div style="display:flex;gap:6px;margin-top:6px"><button class="btn btn-outline wb-small" style="margin:0 !important"' + lock + ' onclick="inspTakePhoto(\'finding\',' + k + ')">📷 Photo (' + n + '/' + inspPack.maxPhotos + ')</button>' +
+    (n ? '' : '<button class="btn btn-outline wb-small" style="margin:0 !important;flex:0 0 auto;width:auto"' + lock + ' onclick="inspPhotoNA(' + k + ')">N/A</button>') + '</div>';
+}
+function inspNewKey(text) { return "NEW-" + String(text || "").replace(/[^A-Za-z0-9]+/g, "").slice(0, 30); }
+async function inspPhotoNA(key) {
+  if (!confirm("No photo needed for this problem? The photo button will not show again.")) return;
+  showBusyOverlay();
+  try {
+    const data = await callApi("inspPhotoNA", { machine: inspMachine, key: key });
+    if (!data.success) { showToast(data.error || "Could not save."); return; }
+    if (data.state) { inspState[inspMachine] = data.state; pcacheSave("insp_state_" + inspMachine, data.state); }
+    if (document.getElementById("wb-sheet").classList.contains("show") && inspGroupCtx && inspGroupCtx.pts) inspRenderGroup();
+  } catch (e) { showToast("No connection. Try again when you have network."); }
+  finally { hideBusyOverlay(); }
+}
 
 async function renderInspection() {
   const L = inspLocal();
@@ -5822,7 +5841,7 @@ async function inspRenderGroup(hiddenCfg) {
       '<button class="' + (a === "OK" ? "on-ok" : "") + '"' + lock + ' onclick="inspAns(' + id + ',\'OK\')">✔ OK</button>' +
       '<button class="' + (a === "NA" ? "on-na" : "") + '"' + lock + ' onclick="inspAns(' + id + ',\'NA\')">N/A</button></div>' +
       (a === "P" ? '<input type="text" maxlength="200" placeholder="Note (optional)" value="' + escAttr(c.notes[p.id] || "") + '"' + lock + ' oninput="inspGroupCtx.notes[' + escAttr(JSON.stringify(p.id)) + ']=this.value">' +
-        '<button class="btn btn-outline wb-small" style="margin-top:6px !important"' + lock + ' onclick="inspTakePhoto(\'finding\',' + id + ')">📷 Photo (' + cnt(p.id) + '/' + inspPack.maxPhotos + ')' + (need ? ' · required' : '') + '</button>' : '') +
+        inspPhotoBtns(p.id, cnt(p.id), lock) : '') +
       '</div>';
   });
   // OTHER: rare problems of this group (search) + a new problem typed in
@@ -5831,7 +5850,7 @@ async function inspRenderGroup(hiddenCfg) {
     h += '<div class="insp-pt3 ans-P"><div class="insp-pt3-t">⚠ ' + escHtml(o.text) + (o.issueId ? '' : ' <span class="im-tag">new</span>') +
       (!L.submitted ? ' <a href="#" onclick="inspGroupCtx.others.splice(' + i + ',1);inspRenderGroup();return false">✖</a>' : '') + '</div>' +
       '<input type="text" maxlength="200" placeholder="Note (optional)" value="' + escAttr(o.note || "") + '"' + lock + ' oninput="inspGroupCtx.others[' + i + '].note=this.value">' +
-      (o.issueId ? '<button class="btn btn-outline wb-small" style="margin-top:6px !important"' + lock + ' onclick="inspTakePhoto(\'finding\',' + escAttr(JSON.stringify(o.issueId)) + ')">📷 Photo (' + cnt(o.issueId) + '/' + inspPack.maxPhotos + ')</button>' : '') + '</div>';
+      inspPhotoBtns(o.issueId || inspNewKey(o.text), cnt(o.issueId || inspNewKey(o.text)), lock) + '</div>';
   });
   if (!L.submitted) {
     h += '<div class="pc-pick"><input id="insp-oth" autocomplete="off" placeholder="Type a problem not in the list above" oninput="inspOtherSearch(this.value)" onfocus="inspOtherSearch(this.value)"' +
