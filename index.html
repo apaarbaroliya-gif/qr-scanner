@@ -4971,33 +4971,65 @@ function wbPdiSteps(x, v) {
   return '<div class="wb-muted">\u2714 PDI done ' + t(x.pdiDone) + (x.pdiBy ? ' by ' + escHtml(x.pdiBy) : '') + '</div>' +
     '<div class="wb-need">' + (x.pdiStatus === "Waiting Sales Manager" ? '\u2714 Parts Head OK \u00B7 waiting Sales Manager (TAT 3 h)' : 'Waiting Parts Head (TAT 2 h)') + ' \u00B7 ' + hrs(x.pdiDone) + ' h since PDI</div>';
 }
+// ONE checklist with Jobs Done (Settings "RFS checklist"). Every tick is saved at once;
+// Submit works only when every point is ticked.
+let wbPdiTicks = {};
 function wbOpenPdi() {
   const v = wbLocalView();
   const mn = wbSheetCtx.machine;
   const x = v.machines.filter(m => m.machineNumber === mn)[0];
   const list = v.pdiList || [];
   wbSheetCtx = { machine: mn, pdi: true };
-  document.getElementById("wb-sheet-body").innerHTML = '<h3>PDI \u00B7 ' + escHtml(mn) + '</h3><div class="wb-muted">' + escHtml(x ? (x.rcNo || "") + ' \u00B7 ' + (x.model || "") + ' \u00B7 Bay ' + (x.bay || "-") : "") + '</div>' +
-    '<div class="wb-muted" style="margin:6px 0">Tick every point after checking it on the machine. If something is not OK, get it fixed first.</div>' +
-    list.map((c, i) => '<label class="wb-check" style="margin:8px 0;display:flex;gap:8px;align-items:flex-start"><input type="checkbox" class="pdi-ck" data-i="' + i + '" onchange="wbPdiCount()"> <span>' + escHtml(c) + '</span></label>').join("") +
+  wbPdiTicks = Object.assign({}, (v.pdiTicks || {})[mn] || {});
+  // ticks still waiting on this phone (Jobs Done queue)
+  jobsQ().filter(a => a.machine === mn && a.kind === "rfs").forEach(a => { if (a.done) wbPdiTicks[a.item] = 1; else delete wbPdiTicks[a.item]; });
+  document.getElementById("wb-sheet-body").innerHTML = '<h3>PDI / RFS checklist \u00B7 ' + escHtml(mn) + '</h3><div class="wb-muted">' + escHtml(x ? (x.rcNo || "") + ' \u00B7 ' + (x.model || "") + ' \u00B7 Bay ' + (x.bay || "-") : "") + '</div>' +
+    '<div class="wb-muted" style="margin:6px 0">Same list as in Jobs Done - each tick is saved at once. Submit when every point is done.</div>' +
+    list.map((c, i) => '<label class="wb-check" style="margin:8px 0;display:flex;gap:8px;align-items:flex-start"><input type="checkbox" class="pdi-ck" data-i="' + i + '"' + (wbPdiTicks[c] ? ' checked' : '') + ' onchange="wbPdiTick(this)"> <span>' + escHtml(c) + '</span></label>').join("") +
     '<label>Note (optional)</label><input type="text" id="wb-pdi-note" maxlength="300" placeholder="e.g. new decals fitted">' +
     '<div class="alert" id="alert-wb-sheet"></div>' +
-    '<button class="btn btn-success" id="wb-pdi-submit" onclick="wbPdiSubmit()" disabled>Submit PDI (0/' + list.length + ')</button>' +
+    '<button class="btn btn-success" id="wb-pdi-submit" onclick="wbPdiSubmit()" disabled>Submit PDI</button>' +
     '<button class="btn btn-outline" onclick="wbOpenMachine(' + escAttr(JSON.stringify(mn)) + ')">Back</button>';
   document.getElementById("wb-sheet").classList.add("show");
+  wbPdiCount();
 }
 function wbPdiCount() {
   const all = document.querySelectorAll(".pdi-ck"), n = Array.from(all).filter(c => c.checked).length;
   const b = document.getElementById("wb-pdi-submit");
+  if (!b) return;
   b.disabled = n !== all.length;
   b.textContent = "Submit PDI (" + n + "/" + all.length + ")";
 }
-function wbPdiSubmit() {
+async function wbPdiTick(cb) {
   const v = wbLocalView();
-  const list = v.pdiList || [];
-  const checks = Array.from(document.querySelectorAll(".pdi-ck")).filter(c => c.checked).map(c => list[Number(c.dataset.i)]);
-  if (checks.length !== list.length) return;
-  wbQueueAction({ type: "PDI_DONE", machine: wbSheetCtx.machine, checks: checks, note: (document.getElementById("wb-pdi-note").value || "").trim() });
+  const item = (v.pdiList || [])[Number(cb.dataset.i)];
+  const mn = wbSheetCtx && wbSheetCtx.machine;
+  if (!item || !mn) return;
+  if (cb.checked) wbPdiTicks[item] = 1; else delete wbPdiTicks[item];
+  if (wbBoard && wbBoard.pdiTicks) { const t = wbBoard.pdiTicks[mn] = wbBoard.pdiTicks[mn] || {}; if (cb.checked) t[item] = 1; else delete t[item]; }
+  wbPdiCount();
+  const act = { clientId: wbNewId(), machine: mn, kind: "rfs", item: item, done: cb.checked };
+  try {
+    const r = await callApi("syncJobs", { actions: [act] });
+    const res = (r.results || [])[0];
+    if (!r.success || (res && !res.ok)) {
+      showAlert(document.getElementById("alert-wb-sheet"), "error", (res && res.error) || r.error || "Not saved.");
+      cb.checked = !cb.checked; if (cb.checked) wbPdiTicks[item] = 1; else delete wbPdiTicks[item]; wbPdiCount();
+    }
+  } catch (e) {
+    // no connection: keep it on the phone, it uploads with Jobs Done
+    const q = jobsQ().filter(a => !(a.machine === mn && a.kind === "rfs" && a.item === item));
+    q.push(act); jobsSaveQ(q);
+    showToast("No connection - tick kept on this phone.");
+  }
+}
+function wbPdiSubmit() {
+  const all = document.querySelectorAll(".pdi-ck");
+  if (Array.from(all).some(c => !c.checked)) return;
+  if (jobsQ().some(a => a.machine === wbSheetCtx.machine && a.kind === "rfs")) {
+    showAlert(document.getElementById("alert-wb-sheet"), "error", "Some ticks are not uploaded yet (no connection). Try again when online."); jobsUpload(true); return;
+  }
+  wbQueueAction({ type: "PDI_DONE", machine: wbSheetCtx.machine, note: (document.getElementById("wb-pdi-note").value || "").trim() });
   showToast("PDI submitted - the machine waits for the Parts Head and the Sales Manager.");
   wbCloseSheet();
 }
@@ -6720,7 +6752,7 @@ function jobsRenderMachine() {
   const rfs = jobsRfsLocal(m);
   if (rfs.length) {
     const rd = rfs.filter(r => r.done).length;
-    h += '<div class="wb-section">RFS checklist (' + rd + '/' + rfs.length + ')' + (rd < rfs.length ? ' - needed before PDI' : ' \u2714') + '</div><div class="card" style="padding:4px 12px">' +
+    h += '<div class="wb-section">RFS / PDI checklist (' + rd + '/' + rfs.length + ')' + (rd < rfs.length ? ' - all needed before the PDI can be submitted' : ' \u2714') + '</div><div class="card" style="padding:4px 12px">' +
       rfs.map(r => '<div class="rfs-row ' + (r.done ? 'on' : '') + '"' + (jobsPack.canClose ? ' onclick="jobsRfsToggle(' + escAttr(JSON.stringify(r.item)) + ')"' : '') + '><div class="rfs-box">' + (r.done ? '\u2714' : '') + '</div><div style="flex:1">' +
         escHtml(r.item) + '</div><div class="wb-muted" style="font-size:11px">' + (r.waiting ? 'waiting' : escHtml(r.by || '')) + '</div></div>').join("") + '</div>';
   }
