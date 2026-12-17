@@ -5249,7 +5249,7 @@ function renderSalesBoard() {
   let h = "";
   const wpSet = {};
   ((v.counts && v.counts.wpList) || []).forEach(mn => { wpSet[mn] = 1; });
-  v.machines.forEach(x => { if (x.salesStage === "RFS" && (x.stage === "Rework" || wpSet[x.machineNumber])) x.salesStage = "WP RFS"; });
+  v.machines.forEach(x => { if (x.salesStage === "RFS" && (x.stage === "Rework" || x.reworkCheck || wpSet[x.machineNumber])) x.salesStage = "WP RFS"; });
   const nR = v.counts ? v.counts.rfs : v.machines.filter(x => x.salesStage === "RFS").length;
   const nW = v.counts ? v.counts.wp : v.machines.filter(x => x.salesStage === "WP RFS").length;
   const nB = v.counts ? v.counts.booked : v.machines.filter(x => x.salesStage === "Booked").length;
@@ -5267,7 +5267,7 @@ function renderSalesBoard() {
         '<b>' + escHtml(x.machineNumber) + '</b>' + (v.pending[x.machineNumber] ? ' ⏳' : '') + ' <span class="wb-muted">' + escHtml(x.model) + ' · ' + escHtml(x.rcNo) + '</span>' +
         '<div class="wb-muted">' + (since ? g[0] + ' for ' + sbDays(since) : '') +
         (g[0] === "Booked" ? (x.doReceived ? ' · ✔ DO received' : ' · DO pending') : '') + '</div>' +
-        (x.stage === "Rework" ? '<div class="wb-rw-tag">🔧 In rework</div>' : open.length ? '<div class="wb-rw-tag">🔧 ' + open.length + ' rework request(s)</div>' : '') +
+        (x.stage === "Rework" ? '<div class="wb-rw-tag">🔧 In rework</div>' : x.reworkCheck ? '<div class="wb-rw-tag">\u2714 Rework done - Sales Manager to approve (Alerts) \u00B7 Yard to collect</div>' : open.length ? '<div class="wb-rw-tag">🔧 ' + open.length + ' rework request(s)</div>' : '') +
         '</div><div class="wb-muted">&rsaquo;</div></div>';
     });
   });
