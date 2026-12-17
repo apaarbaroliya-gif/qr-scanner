@@ -1660,6 +1660,7 @@ async function loadNotifications(force) {
     try {
       const data = await callApi("getNotifications", { username: currentUser, force: !!force });
       if (data.success) {
+        if (data.teams) { userTeams = data.teams; try { localStorage.setItem("wwa_teams", JSON.stringify(data.teams)); } catch (e) {} }
         const v = { items: data.items || [], builtAt: data.builtAt || Date.now() };
         pcacheSave(notifCacheKey(), v);
         renderNotifications(v.items, v.builtAt);
@@ -4653,6 +4654,20 @@ function wbSwitchView(view) {
   renderWorkshopBoard();
 }
 
+// The app shows teams, not roles: Workshop / Parts Room / Sales Team / Admin
+const TEAM_OF_ROLE = { "admin": "Admin", "work shop manager": "Workshop", "workshop manager": "Workshop", "mech incharge": "Workshop", "pdi": "Workshop",
+  "team lead": "Workshop", "work shop employee": "Workshop", "parts head": "Parts Room", "parts executive": "Parts Room", "parts room": "Parts Room",
+  "sales manager": "Sales Team", "sales head": "Sales Team", "sales executive": "Sales Team", "yard manager": "Sales Team" };
+function teamOf(role) {
+  const r = String(role || "").replace(/\s+/g, " ").trim().toLowerCase();
+  return TEAM_OF_ROLE[r] || (r.indexOf("part") !== -1 ? "Parts Room" : r.indexOf("sale") !== -1 || r.indexOf("yard") !== -1 ? "Sales Team" : r ? "Workshop" : "");
+}
+let userTeams = (function () { try { return JSON.parse(localStorage.getItem("wwa_teams") || "{}"); } catch (e) { return {}; } })();
+function who(name) {
+  const t = userTeams[name] || (wbBoard && wbBoard.teams && wbBoard.teams[name]) || (sbBoard && sbBoard.teams && sbBoard.teams[name]);
+  return name ? (t ? t + " (" + name + ")" : name) : "-";
+}
+
 function wbAgo(ts) {
   if (!ts) return "";
   const h = (Date.now() - ts) / 3600000;
@@ -4695,7 +4710,7 @@ function renderWorkshopBoard() {
         escHtml(r.rcNo || "") + ' \u00B7 ' + escHtml(r.model || "") + ' \u00B7 ' + escHtml(r.salesStage || r.stageWhenRaised) + '</span></div>' +
         '<div class="wb-rw-type">' + escHtml(r.type) + ' \u00B7 ' + escHtml(r.status) +
         (r.dueAt ? ' \u00B7 due ' + new Date(r.dueAt).toLocaleString("en-IN", { day: "2-digit", month: "short", hour: "2-digit", minute: "2-digit" }) + (late ? " (late)" : "") : "") + '</div>' +
-        '<div>' + rwProblemsHtml(r) + '</div><div class="wb-muted">by ' + escHtml(r.raisedBy) + '</div>' +
+        '<div>' + rwProblemsHtml(r) + '</div><div class="wb-muted">by ' + escHtml(who(r.raisedBy)) + '</div>' +
         (v.perms.rework && r.status === "Open" ? '<button class="btn btn-outline wb-small" style="margin-top:8px !important" onclick="wbOpenReworkStart(\'' + escHtml(r.machine) + '\')">Start rework</button>' : '') +
         '</div>';
     });
@@ -4725,8 +4740,8 @@ function renderWorkshopBoard() {
       const h = Math.round((Date.now() - (x.pdiDone || x.stateSince || Date.now())) / 360000) / 10;
       const parts = x.pdiStatus === "Waiting Parts Head";
       html += '<div class="wb-inv"><div><b>' + escHtml(x.machineNumber) + '</b> <span class="wb-muted">' + escHtml(x.rcNo || "") + ' \u00B7 ' + escHtml(x.model || "") + '</span>' +
-        '<div class="wb-muted">PDI by ' + escHtml(x.pdiBy || "-") + ' \u00B7 left bay ' + escHtml(x.pdiFromBay || "-") + '</div>' +
-        '<div class="' + (h > (parts ? 2 : 3) ? 'wb-cant' : 'wb-need') + '">' + (parts ? '1/2 Waiting Parts Head (TAT 2 h)' : '2/2 Waiting Sales Manager (TAT 3 h)') + ' \u00B7 ' + h + ' h</div></div></div>';
+        '<div class="wb-muted">PDI by ' + escHtml(who(x.pdiBy)) + ' \u00B7 left bay ' + escHtml(x.pdiFromBay || "-") + '</div>' +
+        '<div class="' + (h > (parts ? 2 : 3) ? 'wb-cant' : 'wb-need') + '">' + (parts ? '1/2 Waiting Parts Room (TAT 2 h)' : '2/2 Waiting Sales Team (TAT 3 h)') + ' \u00B7 ' + h + ' h</div></div></div>';
     });
   }
   const byBay = {};
@@ -4762,7 +4777,7 @@ function renderWorkshopBoard() {
     (v.perms.bringIn ? '<button class="btn btn-outline wb-small" onclick="wbOpenRequest(\'' + escHtml(m.machineNumber) + '\',true)">Queue</button>' +
       '<button class="btn btn-outline wb-small" onclick="wbOpenBringIn(\'' + escHtml(m.machineNumber) + '\')">Bring in</button>' : '') + '</div>' +
     '</div>').join("") : '<div class="wb-empty-line">None</div>';
-  html += '<div class="task-count-text">Your role: ' + escHtml(v.role || "-") + (wbBoard.serverTime ? ' · board from ' + new Date(wbBoard.serverTime).toLocaleTimeString("en-IN", { hour: "2-digit", minute: "2-digit" }) : '') + '</div>';
+  html += '<div class="task-count-text">Your team: ' + escHtml(v.team || teamOf(v.role) || "-") + (wbBoard.serverTime ? ' · board from ' + new Date(wbBoard.serverTime).toLocaleTimeString("en-IN", { hour: "2-digit", minute: "2-digit" }) : '') + '</div>';
   body.innerHTML = html;
 }
 
@@ -4850,7 +4865,7 @@ function wbOpenMachine(mn) {
       '<input type="text" id="wb-note" maxlength="200" placeholder="Note (needed for Other)">' +
       '<button class="btn btn-danger" onclick="wbDoState(\'Stopped\')">Save as Stopped</button></div>';
   }
-  if (p.status) h += '<button class="btn btn-outline" onclick="wbPartsReq(' + escAttr(JSON.stringify(mn)) + ')">\uD83D\uDCF7 Waiting parts - send photos to parts room</button>';
+  if (p.status) h += '<button class="btn btn-outline" onclick="wbPartsReq(' + escAttr(JSON.stringify(mn)) + ')">\uD83D\uDCF7 Waiting parts - send photos to Parts Room</button>';
   if (x.stage === "Rework") {
     const mine = (v.rework || []).filter(r => r.machine === mn && r.status !== "Waiting for DO");
     h += '<div class="wb-section">\uD83D\uDD27 Rework</div>' + mine.map(r => '<div class="wb-muted">\u2022 ' + escHtml(r.type) + ': ' + escHtml(r.request) + '</div>').join("");
@@ -4870,7 +4885,7 @@ function wbOpenMachine(mn) {
         '<button class="btn btn-success" onclick="wbDoReworkDone()">Rework done (leaves the workshop)</button>';
     }
   } else {
-  h += '<div class="wb-section">PDI \u2192 Parts Head \u2192 Sales Manager \u2192 RFS</div>' + wbPdiSteps(x, v);
+  h += '<div class="wb-section">PDI \u2192 Parts Room \u2192 Sales Team \u2192 RFS</div>' + wbPdiSteps(x, v);
   if (p.pdi && x.pdiStatus !== "Waiting Parts Head" && x.pdiStatus !== "Waiting Sales Manager") h += '<button class="btn btn-primary" onclick="wbOpenPdi()">\u2714 Proceed with PDI</button>';
   }
   if (!p.move && !p.status && !p.pdi && !p.rfs && !p.rework && !p.complete) h += '<div class="wb-muted" style="margin-top:12px">You can view only.</div>';
@@ -4900,7 +4915,7 @@ function wbOpenRequest(mn, fromInventory) {
   const types = wbLimitedTypes(v);
   wbSheetCtx = { machine: mn };
   document.getElementById("wb-sheet-body").innerHTML = '<h3>' + escHtml(mn) + ' needs a bay</h3>' +
-    '<div class="wb-muted">When a bay of this type becomes free, the Workshop Manager is told which waiting machine goes next.</div>' +
+    '<div class="wb-muted">When a bay of this type becomes free, the Workshop is told which waiting machine goes next.</div>' +
     '<label>Bay type needed now</label><select id="wb-need">' + '<option value="">Choose...</option>' + types.map(t => '<option>' + escHtml(t) + '</option>').join("") + '</select>' +
     '<label>Then (next step, optional)</label><select id="wb-then"><option value="">-</option>' + types.map(t => '<option>' + escHtml(t) + '</option>').join("") + '</select>' +
     (fromInventory ? '' : '<label class="wb-check" style="margin-left:0;display:block;margin-top:12px"><input type="checkbox" id="wb-stopwork" checked> Work has stopped until it moves</label>') +
@@ -4967,9 +4982,9 @@ function wbPdiSteps(x, v) {
   const t = ts => ts ? new Date(ts).toLocaleString("en-IN", { day: "2-digit", month: "short", hour: "2-digit", minute: "2-digit" }) : "";
   const hrs = ts => Math.round((Date.now() - ts) / 360000) / 10;
   if (x.pdiStatus === "Rejected") return '<div class="wb-cant">\u2716 PDI approval rejected - ' + escHtml(x.pdiNote || "") + '<br>Assign a bay (Move) and fix it, then do the PDI again.</div>';
-  if (!x.pdiDone || !x.pdiStatus) return '<div class="wb-muted">PDI not done yet. After the PDI the machine leaves its bay and waits for the Parts Head (2 h) and the Sales Manager (3 h); then it becomes RFS by itself.</div>';
-  return '<div class="wb-muted">\u2714 PDI done ' + t(x.pdiDone) + (x.pdiBy ? ' by ' + escHtml(x.pdiBy) : '') + '</div>' +
-    '<div class="wb-need">' + (x.pdiStatus === "Waiting Sales Manager" ? '\u2714 Parts Head OK \u00B7 waiting Sales Manager (TAT 3 h)' : 'Waiting Parts Head (TAT 2 h)') + ' \u00B7 ' + hrs(x.pdiDone) + ' h since PDI</div>';
+  if (!x.pdiDone || !x.pdiStatus) return '<div class="wb-muted">PDI not done yet. After the PDI the machine leaves its bay and waits for the Parts Room (2 h) and the Sales Team (3 h); then it becomes RFS by itself.</div>';
+  return '<div class="wb-muted">\u2714 PDI done ' + t(x.pdiDone) + (x.pdiBy ? ' by ' + escHtml(who(x.pdiBy)) : '') + '</div>' +
+    '<div class="wb-need">' + (x.pdiStatus === "Waiting Sales Manager" ? '\u2714 Parts Room OK \u00B7 waiting Sales Team (TAT 3 h)' : 'Waiting Parts Room (TAT 2 h)') + ' \u00B7 ' + hrs(x.pdiDone) + ' h since PDI</div>';
 }
 // ONE checklist with Jobs Done (Settings "RFS checklist"). Every tick is saved at once;
 // Submit works only when every point is ticked.
@@ -5030,11 +5045,11 @@ function wbPdiSubmit() {
     showAlert(document.getElementById("alert-wb-sheet"), "error", "Some ticks are not uploaded yet (no connection). Try again when online."); jobsUpload(true); return;
   }
   wbQueueAction({ type: "PDI_DONE", machine: wbSheetCtx.machine, note: (document.getElementById("wb-pdi-note").value || "").trim() });
-  showToast("PDI submitted - the machine waits for the Parts Head and the Sales Manager.");
+  showToast("PDI submitted - the machine waits for the Parts Room and the Sales Team.");
   wbCloseSheet();
 }
 function wbDoComplete() {
-  if (!confirm("Mark " + wbSheetCtx.machine + " Completed? The Sales Manager will be told to mark it RFS.")) return;
+  if (!confirm("Mark " + wbSheetCtx.machine + " Completed? The Sales Team will be told to mark it RFS.")) return;
   wbQueueAction({ type: "COMPLETE", machine: wbSheetCtx.machine });
   wbCloseSheet();
 }
@@ -5091,7 +5106,7 @@ function wbPrRender() {
     '<input type="number" id="wb-pr-qty" min="1" value="1" style="width:90px" placeholder="Qty">' +
     '<button class="btn btn-outline" onclick="wbPrPhoto()">\uD83D\uDCF7 Take photo + add part</button>' +
     '<div class="alert" id="alert-wb-sheet"></div>' +
-    (wbPr.parts.length ? '<button class="btn btn-danger" onclick="wbPrSend()">Send ' + wbPr.parts.length + ' part(s) to the parts room</button>' : '') +
+    (wbPr.parts.length ? '<button class="btn btn-danger" onclick="wbPrSend()">Send ' + wbPr.parts.length + ' part(s) to the Parts Room</button>' : '') +
     '<button class="btn btn-outline" onclick="wbCloseSheet()">Close</button>';
   document.getElementById("wb-sheet-body").innerHTML = h;
 }
@@ -5122,12 +5137,12 @@ async function wbPrChosen(inp) {
 }
 async function wbPrSend() {
   if (!wbPr.parts.length) return;
-  if (!confirm("Send " + wbPr.parts.length + " part(s) for " + wbPr.mn + " to the parts room?\nThe machine will be marked Stopped - Waiting for parts.")) return;
+  if (!confirm("Send " + wbPr.parts.length + " part(s) for " + wbPr.mn + " to the Parts Room?\nThe machine will be marked Stopped - Waiting for parts.")) return;
   showBusyOverlay();
   try {
     const r = await callApi("requestWaitingParts", { machine: wbPr.mn, parts: wbPr.parts, clientId: wbPr.cid || (wbPr.cid = wbNewId()) });
     if (!r.success) { showAlert(document.getElementById("alert-wb-sheet"), "error", r.error || "Not sent."); return; }
-    showToast("Sent " + r.parts + " part(s) to the parts room.");
+    showToast("Sent " + r.parts + " part(s) to the Parts Room.");
     wbPr = null; wbCloseSheet(); openWorkshopBoard(true);
   } catch (e) { showAlert(document.getElementById("alert-wb-sheet"), "error", "No connection - try again (nothing is lost)."); }
   finally { hideBusyOverlay(); }
@@ -5241,7 +5256,7 @@ function renderSalesBoard() {
     ready.forEach(x => {
       const hr = Math.round((Date.now() - x.completedAt) / 360000) / 10, late = hr > (v.rfsTat || 3);
       h += '<div class="card wb-rw ' + (late ? 'late' : '') + '"><div><b>' + escHtml(x.machineNumber) + '</b> <span class="wb-muted">' + escHtml(x.rcNo || "") + ' \u00B7 ' + escHtml(x.model || "") + ' \u00B7 ' + escHtml(x.bay || "") + '</span></div>' +
-        '<div class="wb-muted">PDI by ' + escHtml(x.pdiBy || "-") + ' \u00B7 completed by ' + escHtml(x.completedBy || "-") + ' \u00B7 ' + hr + ' h ago' + (late ? ' (late)' : '') + '</div>' +
+        '<div class="wb-muted">PDI by ' + escHtml(who(x.pdiBy)) + ' \u00B7 completed by ' + escHtml(who(x.completedBy)) + ' \u00B7 ' + hr + ' h ago' + (late ? ' (late)' : '') + '</div>' +
         (v.perms.rfs ? '<button class="btn btn-success wb-small" style="margin-top:8px !important" onclick="sbMarkRfs(' + escAttr(JSON.stringify(x.machineNumber)) + ')">Mark RFS</button>' : '') + '</div>';
     });
   }
@@ -5267,11 +5282,11 @@ function renderSalesBoard() {
         '<b>' + escHtml(x.machineNumber) + '</b>' + (v.pending[x.machineNumber] ? ' ⏳' : '') + ' <span class="wb-muted">' + escHtml(x.model) + ' · ' + escHtml(x.rcNo) + '</span>' +
         '<div class="wb-muted">' + (since ? g[0] + ' for ' + sbDays(since) : '') +
         (g[0] === "Booked" ? (x.doReceived ? ' · ✔ DO received' : ' · DO pending') : '') + '</div>' +
-        (x.stage === "Rework" ? '<div class="wb-rw-tag">🔧 In rework</div>' : x.reworkCheck ? '<div class="wb-rw-tag">\u2714 Rework done - Sales Manager to approve (Alerts) \u00B7 Yard to collect</div>' : open.length ? '<div class="wb-rw-tag">🔧 ' + open.length + ' rework request(s)</div>' : '') +
+        (x.stage === "Rework" ? '<div class="wb-rw-tag">🔧 In rework</div>' : x.reworkCheck ? '<div class="wb-rw-tag">\u2714 Rework done - Sales Team to approve (Alerts) \u00B7 Sales Team to collect from the workshop</div>' : open.length ? '<div class="wb-rw-tag">🔧 ' + open.length + ' rework request(s)</div>' : '') +
         '</div><div class="wb-muted">&rsaquo;</div></div>';
     });
   });
-  h += '<div class="task-count-text">Your role: ' + escHtml(v.role || "-") + '</div>';
+  h += '<div class="task-count-text">Your team: ' + escHtml(v.team || teamOf(v.role) || "-") + '</div>';
   body.innerHTML = h;
 }
 
@@ -5301,7 +5316,7 @@ function sbOpenMachine(mn) {
       '<div id="sb-rw-submit"></div>';
   }
   if (x.rework.length) {
-    h += '<div class="wb-section">Rework</div>' + x.rework.map(r => '<div class="wb-muted" style="margin-bottom:6px">• <b>' + escHtml(r.status === "Waiting approval" ? "Waiting Sales Head approval" : r.status) + '</b> · ' + escHtml(r.type) + ': ' +
+    h += '<div class="wb-section">Rework</div>' + x.rework.map(r => '<div class="wb-muted" style="margin-bottom:6px">• <b>' + escHtml(r.status === "Waiting approval" ? "Waiting Sales Team approval" : r.status) + '</b> · ' + escHtml(r.type) + ': ' +
       rwProblemsHtml(r) + (r.doneNote ? '<br>→ ' + escHtml(r.doneNote) : '') +
       (r.status === "Waiting approval" && p.approveRework ? '<button class="btn btn-primary" onclick="sbRwReview(' + escAttr(JSON.stringify(mn)) + ',' + escAttr(JSON.stringify(r.id)) + ')">Review &amp; approve</button>' : '') +
       '</div>').join("");
@@ -5348,7 +5363,7 @@ async function sbRwRender() {
   const ds = await rwDrafts(mn);
   el.innerHTML = ds.map((d, i) => '<div class="rw-draft"><img src="data:image/jpeg;base64,' + d.base64 + '"><div style="flex:1"><b>' + (i + 1) + '.</b> ' + escHtml(d.text) +
     (d.fileId ? ' <span class="im-ok">\u2714 photo uploaded</span>' : '') + '</div><a href="#" onclick="sbRwRemove(\'' + d.clientId + '\');return false">\u2716</a></div>').join("");
-  document.getElementById("sb-rw-submit").innerHTML = ds.length ? '<button class="btn btn-danger" onclick="sbRwSubmit()">Send ' + ds.length + ' problem(s) to Workshop Manager</button>' : '';
+  document.getElementById("sb-rw-submit").innerHTML = ds.length ? '<button class="btn btn-danger" onclick="sbRwSubmit()">Send ' + ds.length + ' problem(s) to the Workshop</button>' : '';
 }
 function sbRwAddPhoto() {
   const t = (document.getElementById("sb-rw-text").value || "").trim();
@@ -5373,7 +5388,7 @@ async function sbRwSubmit() {
   const mn = wbSheetCtx.machine;
   const ds = await rwDrafts(mn);
   if (!ds.length) return;
-  if (!confirm("Send " + ds.length + " problem(s) for " + mn + " to the Workshop Manager?")) return;
+  if (!confirm("Send " + ds.length + " problem(s) for " + mn + " to the Workshop?")) return;
   const al = document.getElementById("alert-wb-sheet");
   showBusyOverlay();
   try {
@@ -5388,7 +5403,7 @@ async function sbRwSubmit() {
     wbQueueAction({ type: "REWORK_RAISE", machine: mn, problems: ds.map(d => ({ text: d.text, fileId: d.fileId, fileName: d.fileName })) });
     await rwDbOp("readwrite", s => { ds.forEach(d => s.delete(d.clientId)); return null; });
     wbCloseSheet();
-    showToast("Sent " + ds.length + " problem(s) to the Workshop Manager.");
+    showToast("Sent " + ds.length + " problem(s) to the Workshop.");
   } catch (e) { showAlert(al, "error", "No connection - the problems and photos are kept on this phone. Try again."); }
   finally { hideBusyOverlay(); }
 }
@@ -5403,9 +5418,9 @@ function sbRwReview(mn, id) {
   try { ps = JSON.parse(r.problems || "[]"); } catch (e) {}
   if (!ps.length) ps = [{ text: r.request }];
   wbSheetCtx = { machine: mn, reworkId: id, n: ps.length };
-  let h = '<h3>Approve rework: ' + escHtml(mn) + '</h3><div class="wb-muted">' + escHtml(x.model) + ' \u00B7 ' + escHtml(x.salesStage) + ' \u00B7 ' + escHtml(r.type) + ' \u00B7 by ' + escHtml(r.raisedBy) +
+  let h = '<h3>Approve rework: ' + escHtml(mn) + '</h3><div class="wb-muted">' + escHtml(x.model) + ' \u00B7 ' + escHtml(x.salesStage) + ' \u00B7 ' + escHtml(r.type) + ' \u00B7 by ' + escHtml(who(r.raisedBy)) +
     (r.raisedAt ? ' \u00B7 ' + new Date(r.raisedAt).toLocaleString() : '') + '</div>' +
-    '<div class="wb-muted" style="margin:6px 0">Tick the problems to send to the Workshop Manager. Unticked ones are not sent.</div>';
+    '<div class="wb-muted" style="margin:6px 0">Tick the problems to send to the Workshop. Unticked ones are not sent.</div>';
   ps.forEach((p, i) => {
     h += '<label class="rw-appr"><input type="checkbox" class="rw-appr-cb" value="' + i + '" checked onchange="sbRwApprCount()"> <span><b>' + (i + 1) + '.</b> ' + escHtml(p.text) +
       (p.fileId ? ' <a href="#" onclick="event.preventDefault();rwShowPhoto(' + escAttr(JSON.stringify(p.fileId)) + ')">\uD83D\uDCF7 photo</a>' : '') + '</span></label>';
@@ -5422,7 +5437,7 @@ function sbRwReview(mn, id) {
 function sbRwApprCount() {
   const n = document.querySelectorAll(".rw-appr-cb:checked").length;
   const b = document.getElementById("rw-appr-go");
-  if (b) { b.textContent = "\u2714 Send " + n + " selected to Workshop Manager"; b.disabled = !n; }
+  if (b) { b.textContent = "\u2714 Send " + n + " selected to the Workshop"; b.disabled = !n; }
 }
 function sbRwDecide(send) {
   const ctx = wbSheetCtx;
@@ -5431,10 +5446,10 @@ function sbRwDecide(send) {
   const al = document.getElementById("alert-wb-sheet");
   if (send && !keep.length) { showAlert(al, "error", "Tick at least one problem, or tap Don't send any."); return; }
   if (!send && note.length < 3) { showAlert(al, "error", "Write why nothing is sent."); document.getElementById("rw-appr-note").focus(); return; }
-  if (!confirm(send ? "Send " + keep.length + " of " + ctx.n + " problem(s) for " + ctx.machine + " to the Workshop Manager?" : "Don't send any rework for " + ctx.machine + "?")) return;
+  if (!confirm(send ? "Send " + keep.length + " of " + ctx.n + " problem(s) for " + ctx.machine + " to the Workshop?" : "Don't send any rework for " + ctx.machine + "?")) return;
   wbQueueAction({ type: "REWORK_APPROVE", machine: ctx.machine, reworkId: ctx.reworkId, keep: keep, note: note });
   wbCloseSheet();
-  showToast(send ? "Sent " + keep.length + " problem(s) to the Workshop Manager." : "Rework not approved - Sales will see your note.");
+  showToast(send ? "Sent " + keep.length + " problem(s) to the Workshop." : "Rework not approved - Sales will see your note.");
   setTimeout(() => loadNotifications(true), 4000);
 }
 
@@ -5465,9 +5480,9 @@ function wbRwTile(x, label) {
   return '<div><b>' + (x.n || 0) + '</b><span>' + label + '<br>\u23F1 ' + (x.hours || 0) + ' working hrs</span></div>';
 }
 function renderWbRollcall(v, body) {
-  if (!v.perms.rollcall) { body.innerHTML = '<div class="notif-empty">Only the Workshop Manager / Mech Incharge do the roll-call.</div>'; return; }
+  if (!v.perms.rollcall) { body.innerHTML = '<div class="notif-empty">Only the Workshop does the roll-call.</div>'; return; }
   if (!v.machines.length) { body.innerHTML = '<div class="notif-empty">No machines in the workshop.</div>'; return; }
-  let h = '<div class="task-count-text">' + (v.rollcall.done ? "Done today" + (v.rollcall.by ? " by " + escHtml(v.rollcall.by) : "") + (v.rollcall.pending ? " (not uploaded yet)" : "") + ". You can do it again if something changed."
+  let h = '<div class="task-count-text">' + (v.rollcall.done ? "Done today" + (v.rollcall.by ? " by " + escHtml(who(v.rollcall.by)) : "") + (v.rollcall.pending ? " (not uploaded yet)" : "") + ". You can do it again if something changed."
     : "Confirm where each machine is and whether work is going on. Due by " + v.rollcall.due + ".") + '</div>';
   v.machines.filter(x => x.pdiStatus !== "Waiting Parts Head" && x.pdiStatus !== "Waiting Sales Manager").sort((a, b) => (a.bay || "~").localeCompare(b.bay || "~")).forEach(x => {
     const mn = escHtml(x.machineNumber);
@@ -6099,7 +6114,7 @@ function renderEstimate() {
   const editable = e.status === "Waiting approval" && (estCur.canApprove || estCur.canApproveOverBudget);
   const days = e.stockIn ? Math.floor((Date.now() - e.stockIn) / 86400000) : null;
   let h = '<h3 style="margin:0">' + escHtml(e.machineNumber) + ' <span class="wb-muted">' + escHtml(e.model) + ' · ' + escHtml(e.rcNo) + '</span></h3>' +
-    '<div class="wb-muted">Status: <b>' + escHtml(e.status) + '</b>' + (e.approvedBy ? ' by ' + escHtml(e.approvedBy) : '') +
+    '<div class="wb-muted">Status: <b>' + escHtml(e.status) + '</b>' + (e.approvedBy ? ' by ' + escHtml(who(e.approvedBy)) : '') +
     (days != null ? ' · Clock 1: ' + days + ' d since stock-in' : '') + '</div>';
   if (e.sentBackNote && e.status !== "Approved") h += '<div class="wb-warn">Sent back: ' + escHtml(e.sentBackNote) + '</div>';
   h += '<div class="est-totals"><div><span>Parts</span><b>' + rs(L.parts) + '</b></div><div><span>Outside work</span><b>' + rs(L.outside) + '</b></div>' +
@@ -6124,7 +6139,7 @@ function renderEstimate() {
       (L.changes ? '<button class="btn btn-outline" onclick="estSend(false)">Save ' + L.changes + ' change(s)</button>' : '') +
       '<button class="btn btn-success" onclick="estSend(true)">Approve estimate</button>' +
       '<button class="btn btn-outline" onclick="estSendBack()">Send back to inspection…</button>';
-  } else if (e.status === "Waiting approval") h += '<div class="wb-muted" style="margin-top:12px">Only the Workshop Manager / Admin can approve.</div>';
+  } else if (e.status === "Waiting approval") h += '<div class="wb-muted" style="margin-top:12px">Only the Workshop / Admin can approve.</div>';
   document.getElementById("est-body").innerHTML = h;
 }
 
@@ -6145,7 +6160,7 @@ async function estSend(approve) {
     if (data.success) {
       estCur = data; pcacheSave("est_" + estMachine, data); renderEstimate();
       const pc = data.partsCheck;
-      showToast(approve ? "Estimate approved." + (pc ? " Parts checked: " + pc.checked + (pc.short ? ", " + pc.short + " short - parts room alerted." : ", all in stock.") : "") : "Saved.");
+      showToast(approve ? "Estimate approved." + (pc ? " Parts checked: " + pc.checked + (pc.short ? ", " + pc.short + " short - Parts Room alerted." : ", all in stock.") : "") : "Saved.");
       estList = null; loadNotifications(true);
     }
     else {
@@ -6220,8 +6235,8 @@ function imChoiceText(ch) {
 function imBundleHtml(full) {
   const tb = (imPack && imPack.toBundle) || [];
   const n = tb.reduce((a, g) => a + g.lines.length, 0);
-  if (!full) return n ? '<div class="wb-muted" style="margin:6px 0">\uD83D\uDCE6 ' + n + ' matched part(s) waiting for the parts room to bundle in Zoho.</div>' : '';
-  let h = '<div class="wb-section">Matched by the Workshop Manager - bundle in Zoho (' + n + ')</div>' +
+  if (!full) return n ? '<div class="wb-muted" style="margin:6px 0">\uD83D\uDCE6 ' + n + ' matched part(s) waiting for the Parts Room to bundle in Zoho.</div>' : '';
+  let h = '<div class="wb-section">Matched by the Workshop - bundle in Zoho (' + n + ')</div>' +
     '<div class="wb-muted">A part leaves this list when its Zoho Status changes from confirmed to bundled (checked every hour, 9:00-18:00).</div>';
   if (!n) return h + '<div class="notif-empty">\u2705 Nothing waiting - all matched parts are bundled.</div>';
   tb.forEach(g => {
@@ -6232,7 +6247,7 @@ function imBundleHtml(full) {
     if (open) g.lines.forEach(l => {
       h += '<div class="im-line"><div><b>' + escHtml(l.item) + '</b></div><div class="wb-muted">' + l.qty + ' \u00D7 \u00B7 ' + rs(l.amt) + ' \u00B7 ' + escHtml(l.order) + ' \u00B7 ' + escHtml(l.date) + ' \u00B7 Zoho: ' + escHtml(l.zst || '-') + '</div>' +
         '<div class="im-pick done" style="cursor:default">\u2714 ' + escHtml(l.what) + '</div>' +
-        '<div class="wb-muted">by ' + escHtml(l.by) + (l.taker ? ' \u00B7 \uD83D\uDCDD ' + escHtml(l.taker) : '') + (l.pr ? ' \u00B7 ' + escHtml(l.pr) : '') + '</div></div>';
+        '<div class="wb-muted">by ' + escHtml(who(l.by)) + (l.taker ? ' \u00B7 \uD83D\uDCDD ' + escHtml(l.taker) : '') + (l.pr ? ' \u00B7 ' + escHtml(l.pr) : '') + '</div></div>';
     });
     h += '</div>';
   });
@@ -6245,7 +6260,7 @@ function renderItemMatching() {
   const nChosen = Object.keys(d).length;
   let h = '<div class="est-totals"><div><span>Waiting</span><b>' + p.pending + '</b></div><div><span>Late (before today)</span><b class="' + (p.overdue ? 'wb-cant' : '') + '">' + p.overdue + '</b></div></div>' +
     '<div class="wb-muted">Match yesterday\'s parts before ' + escHtml(p.deadline) + '. Matched today: ' + p.matchedToday + '</div>';
-  if (!p.canMatch) h += '<div class="wb-warn">You can see the list, but only the Workshop Manager / Mech Incharge can match.</div>';
+  if (!p.canMatch) h += '<div class="wb-warn">You can see the list, but only the Workshop can match.</div>';
   h += imReturnsHtml() + imBundleHtml(false);
   if (!p.machines.length) h += '<div class="notif-empty">✅ All parts are matched.</div>';
   p.machines.forEach(m => {
@@ -6305,7 +6320,7 @@ function imOtherOpts(lineId) {
   return '<div class="im-opt" onclick="imPickOther(\'Returned to store\')">↩ Returned to store</div>' +
     '<div class="im-opt" onclick="imPickOther(\'Damaged / faulty\')">⚠ Damaged / faulty</div>' +
     '<div class="im-opt" onclick="imPickOther(\'Not for this machine\')">↪ Moved to another machine…</div>' +
-    '<div class="wb-muted">These go to the parts room to confirm and correct in Zoho.</div>';
+    '<div class="wb-muted">These go to the Parts Room to confirm and correct in Zoho.</div>';
 }
 function imPickSheet(lineId) {
   wbSheetCtx = { im: lineId };
@@ -6619,7 +6634,7 @@ function renderLearning() {
     h += '</div>';
   });
   if (p.done.length) h += '<div class="wb-section">Recently decided</div>' + p.done.map(s => '<div class="wb-inv"><div><b>' + escHtml(s.problem) + '</b> → ' + escHtml(s.job) +
-    '<div class="wb-muted">' + escHtml(s.kind) + ' · ' + escHtml(s.status) + ' by ' + escHtml(s.decidedBy) + '</div></div></div>').join("");
+    '<div class="wb-muted">' + escHtml(s.kind) + ' · ' + escHtml(s.status) + ' by ' + escHtml(who(s.decidedBy)) + '</div></div></div>').join("");
   document.getElementById("lrn-body").innerHTML = h;
 }
 let lrnTab = "s";
@@ -6764,7 +6779,7 @@ function jobsRenderMachine() {
     h += '<div class="card jobs-card ' + (j.status === "Open" ? "" : "closed") + '"><div><b>' + escHtml(j.problem) + '</b> <span class="wb-muted">' + escHtml(j.prio) + (j.foundLater ? ' · found later' : '') + '</span></div>' +
       '<div class="wb-muted">→ ' + escHtml(j.job || "(no solution)") + '</div>' +
       '<div class="wb-muted">' + (j.needsPhoto ? '📷 before ' + j.before + ' · after ' + j.afterAll + (j.afterWaiting ? ' (' + j.afterWaiting + ' waiting)' : '') : 'no before photo - after photo optional') + '</div>';
-    if (j.status === "Done") h += '<div class="im-ok">✔ Done' + (j.by ? ' by ' + escHtml(j.by) : '') + (j.waiting ? ' · waiting to upload' : '') + '</div>';
+    if (j.status === "Done") h += '<div class="im-ok">✔ Done' + (j.by ? ' by ' + escHtml(who(j.by)) : '') + (j.waiting ? ' · waiting to upload' : '') + '</div>';
     if (j.status === "Skipped") h += '<div class="wb-warn">Skipped: ' + escHtml(j.reason) + (j.waiting ? ' · waiting to upload' : '') + '</div>';
     if (jobsPack.canClose) {
       if (j.status === "Open") {
@@ -6869,7 +6884,7 @@ async function openPartsReturn() {
 function prAgo(mins) { return mins < 60 ? mins + " min" : Math.floor(mins / 60) + " h " + (mins % 60) + " min"; }
 function renderPartsReturn() {
   const p = prPack;
-  let h = '<div class="wb-muted">The Workshop Manager says these parts were not used on the machine. Confirm within ' + p.tat + ' min (workshop time).</div>';
+  let h = '<div class="wb-muted">The Workshop says these parts were not used on the machine. Confirm within ' + p.tat + ' min (workshop time).</div>';
   if (!p.waiting.length) h += '<div class="notif-empty">✅ Nothing to confirm.</div>';
   p.waiting.forEach(x => {
     h += '<div class="card sr-card' + (x.late ? ' pr-late' : '') + '"><div><b>' + escHtml(x.item) + '</b></div>' +
@@ -6877,13 +6892,13 @@ function renderPartsReturn() {
       '<div style="margin:4px 0">' + (x.type === "Returned to store" ? '↩ <b>Returned to store</b>' : x.type === "Damaged / faulty" ? '⚠ <b>Damaged / faulty</b>' + (x.note ? ': ' + escHtml(x.note) : '') : '↪ <b>' + escHtml(x.note || 'Moved to another machine') + '</b>') + '</div>' +
       '<div class="wb-muted">After confirming, correct it in Zoho.</div>' +
       '<div class="' + (x.late ? 'wb-cant' : 'wb-muted') + '">by ' + escHtml(x.by) + ' · ' + prAgo(x.minutes) + ' ago' + (x.late ? ' · LATE' : ' · ' + x.left + ' min left') +
-      (x.reminded ? ' · 🔔 Workshop Manager is asking' : '') + '</div>';
+      (x.reminded ? ' · 🔔 Workshop is asking' : '') + '</div>';
     if (p.canDecide) h += '<div class="sr-row"><div><button class="btn btn-success" onclick="prDecide(\'' + x.lineId + '\',\'confirm\')">✔ Confirm</button></div>' +
       '<div><button class="btn btn-outline" onclick="prDecide(\'' + x.lineId + '\',\'reject\')">Reject…</button></div></div>';
     h += '</div>';
   });
   if (p.done.length) h += '<div class="wb-section">Recently done</div>' + p.done.map(x => '<div class="wb-inv"><div><b>' + escHtml(x.item) + '</b> <span class="wb-muted">' + escHtml(x.mn) + '</span>' +
-    '<div class="wb-muted">' + escHtml(x.status) + ' by ' + escHtml(x.prBy) + (x.prNote ? ': ' + escHtml(x.prNote) : '') + '</div></div></div>').join("");
+    '<div class="wb-muted">' + escHtml(x.status) + ' by ' + escHtml(who(x.prBy)) + (x.prNote ? ': ' + escHtml(x.prNote) : '') + '</div></div></div>').join("");
   document.getElementById("pr-body").innerHTML = h;
 }
 async function prDecide(lineId, decision) {
@@ -6894,7 +6909,7 @@ async function prDecide(lineId, decision) {
   try {
     const data = await callApi("decidePartsReturn", body);
     if (!data.success) { showAlert(document.getElementById("alert-pr"), "error", data.error || "Could not save."); return; }
-    prPack = data; renderPartsReturn(); showToast(decision === "confirm" ? "Confirmed." : "Rejected - sent back to the Workshop Manager."); loadNotifications(true);
+    prPack = data; renderPartsReturn(); showToast(decision === "confirm" ? "Confirmed." : "Rejected - sent back to the Workshop."); loadNotifications(true);
   } catch (e) { showAlert(document.getElementById("alert-pr"), "error", "No connection."); }
   finally { hideBusyOverlay(); }
 }
@@ -7131,7 +7146,7 @@ function renderPartForm() {
   const empty = p.fields.filter(f => !v[f.h]).length;
   let h = '<h3 style="margin:4px 0">' + escHtml(it.name) + '</h3>';
   if (it.list) h += '<div class="wb-muted">' + escHtml(it.list.reason) + (it.list.usage ? ' \u00B7 ' + escHtml(it.list.usage) : '') + '</div>';
-  if (it.verifiedOn) h += '<div class="im-ok">\u2714 Verified ' + escHtml(it.verifiedOn) + ' by ' + escHtml(it.verifiedBy) + '</div>';
+  if (it.verifiedOn) h += '<div class="im-ok">\u2714 Verified ' + escHtml(it.verifiedOn) + ' by ' + escHtml(who(it.verifiedBy)) + '</div>';
   h += '<div class="pc-ref">Zoho: ' + (it.zoho ? 'stock ' + it.zoho.stock + ' \u00B7 rate \u20B9' + it.zoho.rate + (it.zoho.partNo ? ' \u00B7 part no ' + escHtml(it.zoho.partNo) : '') + (it.zoho.brand ? ' \u00B7 ' + escHtml(it.zoho.brand) : '') : 'not found') +
     '<br>Last purchase rate ' + escHtml(it.info["Last Purchase Rate"] || "-") + ' \u00B7 used on ' + escHtml(it.info["Used on Machines"] || "0") + ' machine(s)' +
     (it.usage && !(it.list && it.list.usage) ? ' \u00B7 used ' + it.usage.lines + ' times lately' : '') + '</div>';
@@ -7379,10 +7394,10 @@ function imReturnsHtml() {
   const r = (imPack && imPack.returns) || [];
   if (!r.length) return "";
   const late = r.filter(x => x.late);
-  return '<div class="wb-section">Waiting for parts room (' + r.length + ')</div>' + r.map(x =>
+  return '<div class="wb-section">Waiting for Parts Room (' + r.length + ')</div>' + r.map(x =>
     '<div class="wb-inv' + (x.late ? ' pr-late' : '') + '"><div><b>' + escHtml(x.item) + '</b> <span class="wb-muted">' + escHtml(x.mn) + '</span><div class="' + (x.late ? 'wb-cant' : 'wb-muted') + '">' +
-    escHtml(x.type === "Not for this machine" ? (x.note || "Moved to another machine") : x.type) + ' · ' + (x.late ? 'not confirmed for ' + prAgo(x.minutes) + ' - call the parts room' : x.left + ' min left') + (x.reminded ? ' · reminded' : '') + '</div></div></div>').join("") +
-    (late.length ? '<button class="btn btn-outline wb-small" onclick="imRemind()">🔔 Remind parts room (' + late.length + ')</button>' : '');
+    escHtml(x.type === "Not for this machine" ? (x.note || "Moved to another machine") : x.type) + ' · ' + (x.late ? 'not confirmed for ' + prAgo(x.minutes) + ' - call the Parts Room' : x.left + ' min left') + (x.reminded ? ' · reminded' : '') + '</div></div></div>').join("") +
+    (late.length ? '<button class="btn btn-outline wb-small" onclick="imRemind()">🔔 Remind Parts Room (' + late.length + ')</button>' : '');
 }
 async function imRemind() {
   const ids = (imPack.returns || []).filter(x => x.late).map(x => x.lineId);
@@ -7428,7 +7443,7 @@ function renderPartsNeeded() {
     });
   });
   if (p.done.length) h += '<div class="wb-section">Recently closed</div>' + p.done.map(a => '<div class="wb-inv"><div><b>' + escHtml(a.part) + '</b> <span class="wb-muted">' + escHtml(a.mn) + '</span>' +
-    '<div class="wb-muted">' + escHtml(a.status) + (a.prBy ? ' by ' + escHtml(a.prBy) : '') + (a.note ? ': ' + escHtml(a.note) : '') + '</div></div></div>').join("");
+    '<div class="wb-muted">' + escHtml(a.status) + (a.prBy ? ' by ' + escHtml(who(a.prBy)) : '') + (a.note ? ': ' + escHtml(a.note) : '') + '</div></div></div>').join("");
   document.getElementById("pn-body").innerHTML = h;
 }
 async function pnShowPhoto(fileId) {
