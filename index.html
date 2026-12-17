@@ -4562,7 +4562,7 @@ async function wbUpload(quiet) {
 
 function wbActionLabel(a) {
   if (a.type === "ROLLCALL") return "Roll-call";
-  const names = { BRING_IN: "Bring in", MOVE: "Move", SET_STATE: a.state || "State", PDI_DONE: "PDI Done", RFS: "RFS",
+  const names = { BRING_IN: "Bring in", MOVE: "Move", SET_STATE: a.state || "State", PDI_DONE: "PDI", COMPLETE: "Completed", RFS: "RFS",
     REQUEST_BAY: "Bay request", CANCEL_REQUEST: "Cancel bay request", SET_CONDITION: "Machine condition",
     BOOKED: "Booked", BOOKING_CANCELLED: "Booking cancelled", DO_RECEIVED: "DO received", SOLD: "Sold",
     REWORK_RAISE: "Rework request", REWORK_START: "Start rework", REWORK_DONE: "Rework done" };
@@ -4616,7 +4616,8 @@ function wbLocalView() {
         else Object.assign(x, { machineRuns: "Yes", cantRunCause: "", cantRunJob: "", howToMove: "", tempStep: "", tempMinutes: "" });
       }
       if (a.type === "SET_STATE") { x.workState = a.state; x.stopReason = a.state === "Stopped" ? a.reason : ""; x.stateSince = now; }
-      if (a.type === "PDI_DONE") x.pdiDone = now;
+      if (a.type === "PDI_DONE") { x.pdiDone = now; x.completedAt = null; }
+      if (a.type === "COMPLETE") x.completedAt = now;
       if (a.type === "RFS") v.machines = v.machines.filter(m => m.machineNumber !== a.machine);
       if (a.type === "REWORK_DONE") {
         v.machines = v.machines.filter(m => m.machineNumber !== a.machine);
@@ -4692,7 +4693,7 @@ function renderWorkshopBoard() {
     rws.forEach(r => {
       const late = r.dueAt && Date.now() > r.dueAt;
       html += '<div class="card wb-rw ' + (late || r.type === "Urgent after-sale" ? "late" : "") + '"><div><b>' + escHtml(r.machine) + '</b> <span class="wb-muted">' +
-        escHtml(r.model || "") + ' \u00B7 ' + escHtml(r.salesStage || r.stageWhenRaised) + '</span></div>' +
+        escHtml(r.rcNo || "") + ' \u00B7 ' + escHtml(r.model || "") + ' \u00B7 ' + escHtml(r.salesStage || r.stageWhenRaised) + '</span></div>' +
         '<div class="wb-rw-type">' + escHtml(r.type) + ' \u00B7 ' + escHtml(r.status) +
         (r.dueAt ? ' \u00B7 due ' + new Date(r.dueAt).toLocaleString("en-IN", { day: "2-digit", month: "short", hour: "2-digit", minute: "2-digit" }) + (late ? " (late)" : "") : "") + '</div>' +
         '<div>' + rwProblemsHtml(r) + '</div><div class="wb-muted">by ' + escHtml(r.raisedBy) + '</div>' +
@@ -4710,7 +4711,7 @@ function renderWorkshopBoard() {
     waiting.forEach((w, i) => {
       const firstMovable = waiting.filter(x => x.movable !== false)[0];
       const canSend = free.length && firstMovable && w.machineNumber === firstMovable.machineNumber && (w.inside ? v.perms.move : v.perms.bringIn);
-      html += '<div class="wb-inv"><div><b>#' + (i + 1) + ' ' + escHtml(w.machineNumber) + '</b> <span class="wb-muted">' + escHtml(w.model || "") +
+      html += '<div class="wb-inv"><div><b>#' + (i + 1) + ' ' + escHtml(w.machineNumber) + '</b> <span class="wb-muted">' + escHtml(wbRc(v, w.machineNumber, w.rcNo)) + ' \u00B7 ' + escHtml(w.model || "") +
         (w.inside ? ' \u00B7 in ' + escHtml(w.bay || "?") : ' \u00B7 Inventory') + '</span><div class="wb-muted">' + escHtml(w.reason) +
         (w.thenType ? ' \u00B7 then ' + escHtml(w.thenType) : '') + '</div>' + (w.cantRun ? '<div class="wb-cant">\u26D4 Can\'t run' + (w.tempStep ? ' \u00B7 temp step: ' + escHtml(w.tempStep) : ' \u00B7 skipped') + '</div>' : '') + '</div>' +
         (canSend ? '<button class="btn btn-success wb-small" onclick="wbSendNext(\'' + escHtml(w.machineNumber) + '\',\'' + escHtml(free[0]) + '\',' + (w.inside ? 'true' : 'false') + ')">Send to ' + escHtml(free[0]) + '</button>' : '') +
@@ -4755,18 +4756,25 @@ function renderWorkshopBoard() {
   body.innerHTML = html;
 }
 
+function wbRc(v, mn, rc) {
+  if (rc) return rc;
+  const f = (v.machines || []).concat(v.inventory || []).filter(m => m.machineNumber === mn)[0];
+  return f && f.rcNo ? f.rcNo : "";
+}
+
 function wbTile(code, x, v) {
   if (!x) return '<div class="wb-tile empty"><div class="wb-code">' + escHtml(code) + '</div><div class="wb-muted">Empty</div></div>';
   const cls = x.workState === "Working" ? "green" : (x.workState === "Stopped" ? "red" : "");
   return '<div class="wb-tile ' + cls + '" onclick="wbOpenMachine(\'' + escHtml(x.machineNumber) + '\')">' +
     '<div class="wb-code">' + escHtml(code || "?") + (v.pending[x.machineNumber] ? ' <span title="not uploaded yet">⏳</span>' : '') + '</div>' +
     '<div class="wb-mn">' + escHtml(x.machineNumber) + wbPrioChip(x) + (x.stage === "Rework" ? ' <span class="wb-rw-tag">\uD83D\uDD27 Rework</span>' : '') + '</div>' +
+    '<div class="wb-muted">' + escHtml(x.rcNo || "") + '</div>' +
     '<div class="wb-muted">' + escHtml(x.model || "") + (x.aging != null ? ' \u00B7 ' + x.aging + ' d old' : '') + '</div>' +
     '<div class="wb-state">' + (x.workState === "Working" ? "🟢 Working" : x.workState === "Stopped" ? "🔴 " + escHtml(x.stopReason) : "⚪ Not set") +
     (x.stateSince ? ' · ' + wbAgo(x.stateSince) : '') + '</div>' +
     (x.machineRuns === "No" ? '<div class="wb-cant">\u26D4 Can\'t run' + (x.howToMove === "Temporary step" ? ' \u00B7 temp step' : '') + '</div>' : '') +
     (x.needsType ? '<div class="wb-need">\u23F3 needs ' + escHtml(x.needsType) + (x.thenType ? ' \u2192 ' + escHtml(x.thenType) : '') + '</div>' : '') +
-    (x.pdiDone ? '<div class="wb-muted">\u2714 PDI done</div>' : '') + '</div>';
+    (x.completedAt ? '<div class="wb-need">\u2714 Completed \u2192 waiting RFS</div>' : x.pdiDone ? '<div class="wb-need">\u2714 PDI done \u2192 mark Completed</div>' : '') + '</div>';
 }
 
 // ---------- pop-up (bottom sheet) ----------
@@ -4852,11 +4860,12 @@ function wbOpenMachine(mn) {
         '<button class="btn btn-success" onclick="wbDoReworkDone()">Rework done (leaves the workshop)</button>';
     }
   } else {
-  if (p.pdi && !x.pdiDone) h += '<button class="btn btn-outline" onclick="wbDoSimple(\'PDI_DONE\')">\u2714 Mark PDI Done</button>';
-  if (p.rfs) h += x.pdiDone ? '<button class="btn btn-success" onclick="wbDoSimple(\'RFS\')">Mark RFS (leaves the workshop)</button>'
-                            : '<div class="wb-muted" style="margin-top:12px">RFS is possible after PDI Done.</div>';
+  h += '<div class="wb-section">PDI \u2192 Completed \u2192 RFS</div>' + wbPdiSteps(x, v);
+  if (p.pdi && !x.pdiDone) h += '<button class="btn btn-primary" onclick="wbOpenPdi()">\u2714 Proceed with PDI</button>';
+  if (p.complete && x.pdiDone && !x.completedAt) h += '<button class="btn btn-success" onclick="wbDoComplete()">\u2714 Mark machine Completed</button>';
+  if (p.rfs && x.completedAt) h += '<button class="btn btn-success" onclick="wbDoSimple(\'RFS\')">Mark RFS (leaves the workshop)</button>';
   }
-  if (!p.move && !p.status && !p.pdi && !p.rfs && !p.rework) h += '<div class="wb-muted" style="margin-top:12px">You can view only.</div>';
+  if (!p.move && !p.status && !p.pdi && !p.rfs && !p.rework && !p.complete) h += '<div class="wb-muted" style="margin-top:12px">You can view only.</div>';
   h += '<div class="alert" id="alert-wb-sheet"></div><button class="btn btn-outline" onclick="wbCloseSheet()">Close</button>';
   document.getElementById("wb-sheet-body").innerHTML = h;
   document.getElementById("wb-sheet").classList.add("show");
@@ -4945,6 +4954,55 @@ function wbDoState(state) {
   wbQueueAction(a);
   wbCloseSheet();
 }
+// PDI -> Completed (Workshop Manager, TAT 2 h) -> RFS (Sales Manager, TAT 3 h)
+function wbPdiSteps(x, v) {
+  const t = ts => ts ? new Date(ts).toLocaleString("en-IN", { day: "2-digit", month: "short", hour: "2-digit", minute: "2-digit" }) : "";
+  const hrs = ts => Math.round((Date.now() - ts) / 360000) / 10;
+  if (!x.pdiDone) return '<div class="wb-muted">1. PDI not done yet</div>';
+  let h = '<div class="wb-muted">1. \u2714 PDI done ' + t(x.pdiDone) + (x.pdiBy ? ' by ' + escHtml(x.pdiBy) : '') + '</div>';
+  if (!x.completedAt) {
+    const late = hrs(x.pdiDone) > (v.completeTat || 2);
+    return h + '<div class="' + (late ? 'wb-cant' : 'wb-muted') + '">2. Waiting for the Workshop Manager to mark Completed \u00B7 ' + hrs(x.pdiDone) + ' h (TAT ' + (v.completeTat || 2) + ' h)</div>';
+  }
+  return h + '<div class="wb-muted">2. \u2714 Completed ' + t(x.completedAt) + (x.completedBy ? ' by ' + escHtml(x.completedBy) : '') + '</div>' +
+    '<div class="wb-muted">3. Waiting for the Sales Manager to mark RFS \u00B7 ' + hrs(x.completedAt) + ' h (TAT 3 h)</div>';
+}
+function wbOpenPdi() {
+  const v = wbLocalView();
+  const mn = wbSheetCtx.machine;
+  const x = v.machines.filter(m => m.machineNumber === mn)[0];
+  const list = v.pdiList || [];
+  wbSheetCtx = { machine: mn, pdi: true };
+  document.getElementById("wb-sheet-body").innerHTML = '<h3>PDI \u00B7 ' + escHtml(mn) + '</h3><div class="wb-muted">' + escHtml(x ? (x.rcNo || "") + ' \u00B7 ' + (x.model || "") + ' \u00B7 Bay ' + (x.bay || "-") : "") + '</div>' +
+    '<div class="wb-muted" style="margin:6px 0">Tick every point after checking it on the machine. If something is not OK, get it fixed first.</div>' +
+    list.map((c, i) => '<label class="wb-check" style="margin:8px 0;display:flex;gap:8px;align-items:flex-start"><input type="checkbox" class="pdi-ck" data-i="' + i + '" onchange="wbPdiCount()"> <span>' + escHtml(c) + '</span></label>').join("") +
+    '<label>Note (optional)</label><input type="text" id="wb-pdi-note" maxlength="300" placeholder="e.g. new decals fitted">' +
+    '<div class="alert" id="alert-wb-sheet"></div>' +
+    '<button class="btn btn-success" id="wb-pdi-submit" onclick="wbPdiSubmit()" disabled>Submit PDI (0/' + list.length + ')</button>' +
+    '<button class="btn btn-outline" onclick="wbOpenMachine(' + escAttr(JSON.stringify(mn)) + ')">Back</button>';
+  document.getElementById("wb-sheet").classList.add("show");
+}
+function wbPdiCount() {
+  const all = document.querySelectorAll(".pdi-ck"), n = Array.from(all).filter(c => c.checked).length;
+  const b = document.getElementById("wb-pdi-submit");
+  b.disabled = n !== all.length;
+  b.textContent = "Submit PDI (" + n + "/" + all.length + ")";
+}
+function wbPdiSubmit() {
+  const v = wbLocalView();
+  const list = v.pdiList || [];
+  const checks = Array.from(document.querySelectorAll(".pdi-ck")).filter(c => c.checked).map(c => list[Number(c.dataset.i)]);
+  if (checks.length !== list.length) return;
+  wbQueueAction({ type: "PDI_DONE", machine: wbSheetCtx.machine, checks: checks, note: (document.getElementById("wb-pdi-note").value || "").trim() });
+  showToast("PDI submitted - the Workshop Manager will be told to mark it Completed.");
+  wbCloseSheet();
+}
+function wbDoComplete() {
+  if (!confirm("Mark " + wbSheetCtx.machine + " Completed? The Sales Manager will be told to mark it RFS.")) return;
+  wbQueueAction({ type: "COMPLETE", machine: wbSheetCtx.machine });
+  wbCloseSheet();
+}
+
 function wbDoSimple(type) {
   if (type === "RFS" && !confirm("Mark " + wbSheetCtx.machine + " as RFS? It will leave the workshop board.")) return;
   wbQueueAction({ type: type, machine: wbSheetCtx.machine });
@@ -5141,6 +5199,16 @@ function renderSalesBoard() {
   const v = sbLocalView();
   const body = document.getElementById("sb-body");
   if (!v) return;
+  const ready = v.readyRfs || [];
+  if (ready.length) {
+    h += '<div class="wb-section">\u2714 Completed in the workshop - mark RFS (' + ready.length + ') \u00B7 TAT ' + (v.rfsTat || 3) + ' h</div>';
+    ready.forEach(x => {
+      const hr = Math.round((Date.now() - x.completedAt) / 360000) / 10, late = hr > (v.rfsTat || 3);
+      h += '<div class="card wb-rw ' + (late ? 'late' : '') + '"><div><b>' + escHtml(x.machineNumber) + '</b> <span class="wb-muted">' + escHtml(x.rcNo || "") + ' \u00B7 ' + escHtml(x.model || "") + ' \u00B7 ' + escHtml(x.bay || "") + '</span></div>' +
+        '<div class="wb-muted">PDI by ' + escHtml(x.pdiBy || "-") + ' \u00B7 completed by ' + escHtml(x.completedBy || "-") + ' \u00B7 ' + hr + ' h ago' + (late ? ' (late)' : '') + '</div>' +
+        (v.perms.rfs ? '<button class="btn btn-success wb-small" style="margin-top:8px !important" onclick="sbMarkRfs(' + escAttr(JSON.stringify(x.machineNumber)) + ')">Mark RFS</button>' : '') + '</div>';
+    });
+  }
   const groups = [["RFS", "Ready for sale"], ["WP RFS", "WP RFS - back in the workshop (work post RFS)"], ["Booked", "Booked"], ["Sold", "Sold (last " + v.soldVisibleDays + " days)"]];
   let h = "";
   const wpSet = {};
@@ -5206,6 +5274,11 @@ function sbOpenMachine(mn) {
   document.getElementById("wb-sheet-body").innerHTML = h;
   document.getElementById("wb-sheet").classList.add("show");
   if (p.raiseRework) sbRwRender();
+}
+function sbMarkRfs(mn) {
+  if (!confirm("Mark " + mn + " as RFS? It leaves the workshop.")) return;
+  wbQueueAction({ type: "RFS", machine: mn });
+  if (sbBoard) { sbBoard.readyRfs = (sbBoard.readyRfs || []).filter(x => x.machineNumber !== mn); renderSalesBoard(); }
 }
 function sbDo(type) {
   const msg = { BOOKED: "Mark as Booked?", BOOKING_CANCELLED: "Booking cancelled - put back to RFS?", SOLD: "Mark as Sold? It disappears from this list after 3 days.", DO_RECEIVED: "DO received?" }[type];
@@ -5362,7 +5435,7 @@ function renderWbRollcall(v, body) {
     : "Confirm where each machine is and whether work is going on. Due by " + v.rollcall.due + ".") + '</div>';
   v.machines.slice().sort((a, b) => (a.bay || "~").localeCompare(b.bay || "~")).forEach(x => {
     const mn = escHtml(x.machineNumber);
-    h += '<div class="card wb-rc" data-mn="' + mn + '"><div><b>' + mn + '</b> <span class="wb-muted">' + escHtml(x.model || "") + '</span></div>' +
+    h += '<div class="card wb-rc" data-mn="' + mn + '"><div><b>' + mn + '</b> <span class="wb-muted">' + escHtml(x.rcNo || "") + ' \u00B7 ' + escHtml(x.model || "") + '</span></div>' +
       '<select class="wb-rc-bay">' + '<option value="">Bay...</option>' + v.bays.map(b => '<option value="' + escHtml(b.code) + '"' + (b.code === x.bay ? " selected" : "") + '>' + escHtml(b.code) + ' – ' + escHtml(b.type) + '</option>').join("") + '</select>' +
       '<div class="wb-seg"><button class="' + (x.workState === "Working" ? "on" : "") + '" onclick="wbRcState(this,\'Working\')">🟢 Working</button>' +
       '<button class="' + (x.workState === "Stopped" ? "on" : "") + '" onclick="wbRcState(this,\'Stopped\')">🔴 Stopped</button></div>' +
