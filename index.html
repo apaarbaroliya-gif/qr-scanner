@@ -7304,7 +7304,9 @@ function renderSectionTasks() {
       h += '<label class="st-next"><input type="checkbox" class="st-cb" data-mn="' + escAttr(x.mn) + '" data-id="' + escAttr(x.id) + '" onchange="stCount()">' +
         '<span class="st-rank">' + x.rank + '</span><span style="flex:1"><b>' + escHtml(x.mn) + '</b> <span class="wb-muted">' + escHtml(x.model) + (x.bay ? ' · ' + escHtml(x.bay) : '') + '</span><br>' +
         escHtml(x.problem) + ' <span class="im-tag">' + escHtml(x.prio || "") + '</span>' + (x.std ? '<span class="im-tag">standard</span>' : '') + (x.needsPhoto ? ' 📷' : '') +
-        '<div class="wb-muted">→ ' + escHtml(x.job) + '</div>' +
+        '<div class="wb-muted">→ ' + escHtml(x.job) + (x.hours ? ' · ~' + x.hours + ' h' : '') + '</div>' +
+        (x.hold === 'ok' ? '<div class="wb-need">\u2714 Small job - can be done here in hold bay ' + escHtml(x.bay) + '</div>' : '') +
+        (x.hold === 'big' ? '<div class="wb-cant">\u26A0 Bigger job (' + (x.hours || '?') + ' h) - move it from hold bay ' + escHtml(x.bay) + ' to a proper bay first</div>' : '') +
         '<div class="st-done-row">' + (x.needsPhoto && !x.after ? '<button class="btn btn-outline wb-small" onclick="event.preventDefault();stPhotoAvail(' + escAttr(JSON.stringify({ machine: x.mn, jobId: x.id })) + ')">\uD83D\uDCF7 After photo</button>' : '') +
         '<button class="btn btn-outline wb-small" onclick="event.preventDefault();stEndAvail(' + escAttr(JSON.stringify({ machine: x.mn, jobId: x.id })) + ',' + (x.needsPhoto && !x.after ? 'true' : 'false') + ')">\u2714 Already done - End</button></div></span></label>';
     });
