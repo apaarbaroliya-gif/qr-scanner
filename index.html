@@ -4616,8 +4616,7 @@ function wbLocalView() {
         else Object.assign(x, { machineRuns: "Yes", cantRunCause: "", cantRunJob: "", howToMove: "", tempStep: "", tempMinutes: "" });
       }
       if (a.type === "SET_STATE") { x.workState = a.state; x.stopReason = a.state === "Stopped" ? a.reason : ""; x.stateSince = now; }
-      if (a.type === "PDI_DONE") { x.pdiDone = now; x.completedAt = null; }
-      if (a.type === "COMPLETE") x.completedAt = now;
+      if (a.type === "PDI_DONE") { x.pdiDone = now; x.pdiStatus = "Waiting Parts Head"; x.pdiFromBay = x.bay; x.bay = ""; x.workState = ""; x.stopReason = ""; }
       if (a.type === "RFS") v.machines = v.machines.filter(m => m.machineNumber !== a.machine);
       if (a.type === "REWORK_DONE") {
         v.machines = v.machines.filter(m => m.machineNumber !== a.machine);
@@ -4719,11 +4718,22 @@ function renderWorkshopBoard() {
     });
   });
 
+  const waitAp = inWs.filter(x => x.pdiStatus === "Waiting Parts Head" || x.pdiStatus === "Waiting Sales Manager");
+  if (waitAp.length) {
+    html += '<div class="wb-section">\u23F3 Waiting for Approval \u00B7 PDI done (' + waitAp.length + ')</div>';
+    waitAp.forEach(x => {
+      const h = Math.round((Date.now() - (x.pdiDone || x.stateSince || Date.now())) / 360000) / 10;
+      const parts = x.pdiStatus === "Waiting Parts Head";
+      html += '<div class="wb-inv"><div><b>' + escHtml(x.machineNumber) + '</b> <span class="wb-muted">' + escHtml(x.rcNo || "") + ' \u00B7 ' + escHtml(x.model || "") + '</span>' +
+        '<div class="wb-muted">PDI by ' + escHtml(x.pdiBy || "-") + ' \u00B7 left bay ' + escHtml(x.pdiFromBay || "-") + '</div>' +
+        '<div class="' + (h > (parts ? 2 : 3) ? 'wb-cant' : 'wb-need') + '">' + (parts ? '1/2 Waiting Parts Head (TAT 2 h)' : '2/2 Waiting Sales Manager (TAT 3 h)') + ' \u00B7 ' + h + ' h</div></div></div>';
+    });
+  }
   const byBay = {};
-  inWs.forEach(x => { (byBay[x.bay || ""] = byBay[x.bay || ""] || []).push(x); });
+  inWs.filter(x => waitAp.indexOf(x) === -1).forEach(x => { (byBay[x.bay || ""] = byBay[x.bay || ""] || []).push(x); });
   const noBay = byBay[""] || [];
   if (noBay.length) {
-    html += '<div class="wb-section">⚠️ No bay set (' + noBay.length + ')</div><div class="wb-grid">' +
+    html += '<div class="wb-section">⚠️ No bay set (' + noBay.length + ')' + (noBay.some(x => x.pdiStatus === "Rejected") ? ' \u00B7 PDI rejected - assign a bay' : '') + '</div><div class="wb-grid">' +
       noBay.map(x => wbTile(null, x, v)).join("") + '</div>';
   }
 
@@ -4774,7 +4784,7 @@ function wbTile(code, x, v) {
     (x.stateSince ? ' · ' + wbAgo(x.stateSince) : '') + '</div>' +
     (x.machineRuns === "No" ? '<div class="wb-cant">\u26D4 Can\'t run' + (x.howToMove === "Temporary step" ? ' \u00B7 temp step' : '') + '</div>' : '') +
     (x.needsType ? '<div class="wb-need">\u23F3 needs ' + escHtml(x.needsType) + (x.thenType ? ' \u2192 ' + escHtml(x.thenType) : '') + '</div>' : '') +
-    (x.completedAt ? '<div class="wb-need">\u2714 Completed \u2192 waiting RFS</div>' : x.pdiDone ? '<div class="wb-need">\u2714 PDI done \u2192 mark Completed</div>' : '') + '</div>';
+    (x.pdiStatus === "Rejected" ? '<div class="wb-cant">\u2716 PDI rejected: ' + escHtml(x.pdiNote || "") + '</div>' : '') + '</div>';
 }
 
 // ---------- pop-up (bottom sheet) ----------
@@ -4860,10 +4870,8 @@ function wbOpenMachine(mn) {
         '<button class="btn btn-success" onclick="wbDoReworkDone()">Rework done (leaves the workshop)</button>';
     }
   } else {
-  h += '<div class="wb-section">PDI \u2192 Completed \u2192 RFS</div>' + wbPdiSteps(x, v);
-  if (p.pdi && !x.pdiDone) h += '<button class="btn btn-primary" onclick="wbOpenPdi()">\u2714 Proceed with PDI</button>';
-  if (p.complete && x.pdiDone && !x.completedAt) h += '<button class="btn btn-success" onclick="wbDoComplete()">\u2714 Mark machine Completed</button>';
-  if (p.rfs && x.completedAt) h += '<button class="btn btn-success" onclick="wbDoSimple(\'RFS\')">Mark RFS (leaves the workshop)</button>';
+  h += '<div class="wb-section">PDI \u2192 Parts Head \u2192 Sales Manager \u2192 RFS</div>' + wbPdiSteps(x, v);
+  if (p.pdi && x.pdiStatus !== "Waiting Parts Head" && x.pdiStatus !== "Waiting Sales Manager") h += '<button class="btn btn-primary" onclick="wbOpenPdi()">\u2714 Proceed with PDI</button>';
   }
   if (!p.move && !p.status && !p.pdi && !p.rfs && !p.rework && !p.complete) h += '<div class="wb-muted" style="margin-top:12px">You can view only.</div>';
   h += '<div class="alert" id="alert-wb-sheet"></div><button class="btn btn-outline" onclick="wbCloseSheet()">Close</button>';
@@ -4958,14 +4966,10 @@ function wbDoState(state) {
 function wbPdiSteps(x, v) {
   const t = ts => ts ? new Date(ts).toLocaleString("en-IN", { day: "2-digit", month: "short", hour: "2-digit", minute: "2-digit" }) : "";
   const hrs = ts => Math.round((Date.now() - ts) / 360000) / 10;
-  if (!x.pdiDone) return '<div class="wb-muted">1. PDI not done yet</div>';
-  let h = '<div class="wb-muted">1. \u2714 PDI done ' + t(x.pdiDone) + (x.pdiBy ? ' by ' + escHtml(x.pdiBy) : '') + '</div>';
-  if (!x.completedAt) {
-    const late = hrs(x.pdiDone) > (v.completeTat || 2);
-    return h + '<div class="' + (late ? 'wb-cant' : 'wb-muted') + '">2. Waiting for the Workshop Manager to mark Completed \u00B7 ' + hrs(x.pdiDone) + ' h (TAT ' + (v.completeTat || 2) + ' h)</div>';
-  }
-  return h + '<div class="wb-muted">2. \u2714 Completed ' + t(x.completedAt) + (x.completedBy ? ' by ' + escHtml(x.completedBy) : '') + '</div>' +
-    '<div class="wb-muted">3. Waiting for the Sales Manager to mark RFS \u00B7 ' + hrs(x.completedAt) + ' h (TAT 3 h)</div>';
+  if (x.pdiStatus === "Rejected") return '<div class="wb-cant">\u2716 PDI approval rejected - ' + escHtml(x.pdiNote || "") + '<br>Assign a bay (Move) and fix it, then do the PDI again.</div>';
+  if (!x.pdiDone || !x.pdiStatus) return '<div class="wb-muted">PDI not done yet. After the PDI the machine leaves its bay and waits for the Parts Head (2 h) and the Sales Manager (3 h); then it becomes RFS by itself.</div>';
+  return '<div class="wb-muted">\u2714 PDI done ' + t(x.pdiDone) + (x.pdiBy ? ' by ' + escHtml(x.pdiBy) : '') + '</div>' +
+    '<div class="wb-need">' + (x.pdiStatus === "Waiting Sales Manager" ? '\u2714 Parts Head OK \u00B7 waiting Sales Manager (TAT 3 h)' : 'Waiting Parts Head (TAT 2 h)') + ' \u00B7 ' + hrs(x.pdiDone) + ' h since PDI</div>';
 }
 function wbOpenPdi() {
   const v = wbLocalView();
@@ -4994,7 +4998,7 @@ function wbPdiSubmit() {
   const checks = Array.from(document.querySelectorAll(".pdi-ck")).filter(c => c.checked).map(c => list[Number(c.dataset.i)]);
   if (checks.length !== list.length) return;
   wbQueueAction({ type: "PDI_DONE", machine: wbSheetCtx.machine, checks: checks, note: (document.getElementById("wb-pdi-note").value || "").trim() });
-  showToast("PDI submitted - the Workshop Manager will be told to mark it Completed.");
+  showToast("PDI submitted - the machine waits for the Parts Head and the Sales Manager.");
   wbCloseSheet();
 }
 function wbDoComplete() {
@@ -5433,7 +5437,7 @@ function renderWbRollcall(v, body) {
   if (!v.machines.length) { body.innerHTML = '<div class="notif-empty">No machines in the workshop.</div>'; return; }
   let h = '<div class="task-count-text">' + (v.rollcall.done ? "Done today" + (v.rollcall.by ? " by " + escHtml(v.rollcall.by) : "") + (v.rollcall.pending ? " (not uploaded yet)" : "") + ". You can do it again if something changed."
     : "Confirm where each machine is and whether work is going on. Due by " + v.rollcall.due + ".") + '</div>';
-  v.machines.slice().sort((a, b) => (a.bay || "~").localeCompare(b.bay || "~")).forEach(x => {
+  v.machines.filter(x => x.pdiStatus !== "Waiting Parts Head" && x.pdiStatus !== "Waiting Sales Manager").sort((a, b) => (a.bay || "~").localeCompare(b.bay || "~")).forEach(x => {
     const mn = escHtml(x.machineNumber);
     h += '<div class="card wb-rc" data-mn="' + mn + '"><div><b>' + mn + '</b> <span class="wb-muted">' + escHtml(x.rcNo || "") + ' \u00B7 ' + escHtml(x.model || "") + '</span></div>' +
       '<select class="wb-rc-bay">' + '<option value="">Bay...</option>' + v.bays.map(b => '<option value="' + escHtml(b.code) + '"' + (b.code === x.bay ? " selected" : "") + '>' + escHtml(b.code) + ' – ' + escHtml(b.type) + '</option>').join("") + '</select>' +
