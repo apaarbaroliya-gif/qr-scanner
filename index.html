@@ -357,6 +357,8 @@
   .pd-err { color: var(--danger, #c0392b); font-size: 13px; min-height: 16px; margin-top: 6px; }
   .hist-row { display: flex; gap: 10px; padding: 7px 0; border-bottom: 1px solid var(--border, #eee); font-size: 13px; }
   .hist-t { flex: 0 0 74px; font-variant-numeric: tabular-nums; color: var(--muted, #666); font-size: 12px; }
+  .pc-skip { display: flex; gap: 6px; margin-top: 6px; flex-wrap: wrap; }
+  .pc-skip .btn { width: auto; margin: 0 !important; font-size: 12px; }
   .au-grid { display: flex; gap: 6px; margin-top: 6px; }
   .au-grid > div { flex: 1; background: var(--bg, #f6f7f9); border-radius: 8px; padding: 4px 6px; text-align: center; }
   .au-grid span { display: block; font-size: 10px; color: var(--muted, #666); }
@@ -7261,6 +7263,17 @@ function pcCountListHtml() {
     (hits.length > 60 ? '<div class="wb-muted">' + (hits.length - 60) + ' more - search to find them.</div>' : '');
 }
 function pcRenderCountList() { const el = document.getElementById("pc-count-list"); if (el) el.innerHTML = pcCountListHtml(); }
+// skip a part of today's list: N/A (0 in Zoho) or move it to the next day
+async function pcSkip(part, how) {
+  if (!confirm(how === "na" ? part + "\n\nZoho shows 0 in stock. Skip this item completely (N/A)?" : part + "\n\nMove this item to the next day's list?")) return;
+  showBusyOverlay();
+  try {
+    const d = await callApi("pcSkipItem", { part: part, how: how });
+    if (!d.success) { showToast(d.error || "Not saved."); return; }
+    pcPack = d; renderPartsCheck(); showToast(how === "na" ? "Skipped (N/A)." : "Moved to the next day.");
+  } catch (e) { showToast("No connection - try again."); }
+  finally { hideBusyOverlay(); }
+}
 async function pcSaveCount(part, list, inputId) {
   const inp = document.getElementById(inputId);
   const v = inp ? inp.value.trim() : "";
@@ -7279,8 +7292,10 @@ async function pcSaveCount(part, list, inputId) {
 
 function renderPartsCheck() {
   const p = pcPack;
+  const PC_SKIP = ["N/A (0 in Zoho)", "Moved to next day", "Moved - carried over"];
+  const skipped = p.items.filter(i => PC_SKIP.indexOf(i.list.status) !== -1);
   const done = p.items.filter(i => i.list.status === "Verified").length;
-  const left = p.items.filter(i => i.list.status !== "Verified");
+  const left = p.items.filter(i => i.list.status !== "Verified" && PC_SKIP.indexOf(i.list.status) === -1);
   const newLeft = left.filter(i => /New in Zoho/.test(i.list.reason)).length;
   let h = '<div><b>Today: ' + done + ' of ' + p.items.length + ' verified</b>' + (newLeft ? ' <span class="wb-cant">\u00B7 ' + newLeft + ' new Zoho item(s) - fill today</span>' : '') + '</div>' +
     '<div class="pc-prog"><div style="width:' + (p.items.length ? Math.round(done * 100 / p.items.length) : 100) + '%"></div></div>' +
@@ -7298,10 +7313,16 @@ function renderPartsCheck() {
       const tag = /New in Zoho/.test(i.list.reason) ? '<span class="im-tag" style="color:#f87171;border-color:#f87171">NEW in Zoho</span>' : /^Carried/.test(i.list.reason) ? '<span class="im-tag" style="color:#f59e0b;border-color:#f59e0b">carried over</span>' : '';
       return '<div class="wb-inv' + (i.list.status === "Verified" ? '' : (/New in Zoho|^Carried/.test(i.list.reason) ? ' pr-late' : '')) + '" onclick="pcOpenPart(' + escAttr(JSON.stringify(i.name)) + ')" style="cursor:pointer"><div><b>' + escHtml(i.name) + '</b>' + tag +
         '<div class="wb-muted">' + escHtml(i.list.usage || i.list.reason) + '</div>' +
-        '<div class="wb-muted">' + (i.list.status === "Verified" ? '\u2714 verified by ' + escHtml(i.list.by) : i.missing.length + ' field(s) empty \u00B7 \uD83D\uDCF7 ' + i.photos + '/' + p.maxPhotos + (dr ? ' \u00B7 draft on phone' : '')) + '</div></div>' +
-        '<div class="insp-glabel">' + (i.list.status === "Verified" ? '\u2714' : '\u203A') + '</div></div>';
+        '<div class="wb-muted">' + (i.list.status === "Verified" ? '\u2714 verified by ' + escHtml(i.list.by) : i.missing.length + ' field(s) empty \u00B7 \uD83D\uDCF7 ' + i.photos + '/' + p.maxPhotos + (dr ? ' \u00B7 draft on phone' : '')) + '</div>' +
+        (p.canCheck && i.list.status === "Pending" ? '<div class="pc-skip" onclick="event.stopPropagation()">' +
+          (!i.zoho || !(i.zoho.soh > 0) ? '<button class="btn btn-outline wb-small" onclick="pcSkip(' + escAttr(JSON.stringify(i.name)) + ',\'na\')">N/A · 0 in Zoho</button>' : '') +
+          '<button class="btn btn-outline wb-small" onclick="pcSkip(' + escAttr(JSON.stringify(i.name)) + ',\'next\')">→ Next day</button></div>' : '') + '</div>' +
+        '<div class="insp-glabel">' + (i.list.status === "Verified" ? '\u2714' : PC_SKIP.indexOf(i.list.status) !== -1 ? '\u23ED' : '\u203A') + '</div></div>';
     };
+    if (!left.length && skipped.length) h += '<div class="wb-muted">Skipped items don\'t block the count list.</div>';
     left.forEach(i => { h += row(i); });
+    if (skipped.length) h += '<div class="wb-section">⏭ Skipped today (' + skipped.length + ')</div>' + skipped.map(i => '<div class="wb-inv"><div><b>' + escHtml(i.name) + '</b><div class="wb-muted">' +
+      (i.list.status === "Moved to next day" ? '→ moved to the next day' : 'N/A - 0 in Zoho, skipped') + ' · ' + escHtml(who(i.list.by)) + '</div></div></div>').join("");
     const v = p.items.filter(i => i.list.status === "Verified");
     if (v.length) h += '<div class="wb-section">\u2714 Verified today (' + v.length + ')</div>' + v.map(row).join("");
   } else if (pcTab === "i") {
