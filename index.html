@@ -1633,6 +1633,12 @@ function renderNotifications(items, builtAt) {
       list.appendChild(div);
       return;
     }
+    if (it.action && it.action.kind === "bookingDate") {
+      div.innerHTML = '<h4>' + escHtml(it.title || "") + '</h4>' + (it.detail ? '<p>' + escHtml(it.detail) + '</p>' : '') +
+        '<button class="btn btn-primary" onclick="sbFillBookingDate(' + escAttr(JSON.stringify(it.action.machine)) + ',' + Number(it.action.soldAt || 0) + ')">📅 Pick the booking date</button>';
+      list.appendChild(div);
+      return;
+    }
     if (it.action && it.action.kind === "partPhotos") {
       const id = it.action.id;
       div.innerHTML = '<h4>' + escHtml(it.title || "") + '</h4>' + (it.detail ? '<p>' + escHtml(it.detail) + '</p>' : '') +
@@ -4862,6 +4868,7 @@ function wbOpenMachine(mn) {
     if (blocked) h += '<div class="wb-warn">\u26D4 Can\'t run' + (x.cantRunJob ? ' (' + escHtml(x.cantRunJob) + ')' : '') + ' - cannot be moved.' +
       (x.howToMove === "Temporary step" ? '<br><label class="wb-check" style="margin-left:0"><input type="checkbox" id="wb-tempdone"> Temporary step done: ' + escHtml(x.tempStep) + (x.tempMinutes ? ' (~' + x.tempMinutes + ' min)' : '') + '</label>' : '') +
       (p.override ? '<br><label class="wb-check" style="margin-left:0"><input type="checkbox" id="wb-override"> Override (WM)</label>' : '') + '</div>';
+    if (!blocked && p.override && /hold/i.test(wbBayType(v, x.bay))) h += '<label class="wb-check" style="margin-left:0"><input type="checkbox" id="wb-override"> Override (WM) - only if a hold-bay job\'s steps are not finished</label>';
     h += '<button class="btn btn-outline" onclick="wbDoMove()">Move</button>';
     if (x.needsType) {
       h += '<div class="wb-need" style="margin-top:10px">\u23F3 Waiting for a ' + escHtml(x.needsType) + ' bay' + (x.thenType ? ', then ' + escHtml(x.thenType) : '') +
@@ -4936,6 +4943,10 @@ function wbDoMove() {
   } else if (wbSheetCtx.blocked) {
     if (!ov || !ov.checked) { showAlert(document.getElementById("alert-wb-sheet"), "error", "This machine can't run. Tick the temporary step (if done) or ask the WM to override."); return; }
     const note = prompt("Why is it being moved?");
+    if (!note) return;
+    a.override = true; a.note = note;
+  } else if (ov && ov.checked) {
+    const note = prompt("Why is it being moved before its steps are finished?");
     if (!note) return;
     a.override = true; a.note = note;
   }
@@ -5389,11 +5400,35 @@ function sbMarkRfs(mn) {
   wbQueueAction({ type: "RFS", machine: mn });
   if (sbBoard) { sbBoard.readyRfs = (sbBoard.readyRfs || []).filter(x => x.machineNumber !== mn); renderSalesBoard(); }
 }
-function sbDo(type) {
+async function sbDo(type) {
   const msg = { BOOKED: "Mark as Booked?", BOOKING_CANCELLED: "Booking cancelled - put back to RFS?", SOLD: "Mark as Sold? It disappears from this list after 3 days.", DO_RECEIVED: "DO received?" }[type];
-  if (!confirm(wbSheetCtx.machine + ": " + msg)) return;
-  wbQueueAction({ type: type, machine: wbSheetCtx.machine });
+  const mn = wbSheetCtx.machine;
+  const v = sbLocalView(), x = v && v.machines.filter(m => m.machineNumber === mn)[0];
+  const act = { type: type, machine: mn };
+  if (type === "SOLD" && x && x.salesStage === "RFS") {
+    // sold straight from RFS (paid without a loan): ask the booking date - often today
+    const d = await pickDate(mn + " was never booked. Booking date? (often the same day as the delivery)", { max: 0, value: new Date().toISOString().slice(0, 10) });
+    if (!d) return;
+    act.bookingDate = d;
+  } else if (!confirm(mn + ": " + msg)) return;
+  wbQueueAction(act);
   wbCloseSheet();
+}
+// from the notification: a sold machine with no booking date
+async function sbFillBookingDate(mn, soldAt) {
+  const sold = soldAt ? new Date(soldAt) : new Date();
+  const iso = d => d.getFullYear() + "-" + String(d.getMonth() + 1).padStart(2, "0") + "-" + String(d.getDate()).padStart(2, "0");
+  const d = await pickDate(mn + ": booking date (not after the delivery on " + sold.toLocaleDateString("en-IN") + ")", { max: Math.max(0, Math.floor((sold - Date.now()) / 86400000) + 1), value: iso(sold) });
+  if (!d) return;
+  if (d > iso(sold)) { showToast("The booking date can't be after the delivery date."); return; }
+  showBusyOverlay();
+  try {
+    const r = await callApi("syncMovement", { view: "sales", actions: [{ clientId: wbNewId(), type: "SET_BOOKING_DATE", machine: mn, date: d }] });
+    const res = r && r.results && r.results[0];
+    if (!r.success || (res && !res.ok)) { showToast((res && res.error) || r.error || "Not saved."); return; }
+    showToast("Booking date saved - IJ Mega Park updated."); loadNotifications(true);
+  } catch (e) { showToast("No connection - try again."); }
+  finally { hideBusyOverlay(); }
 }
 // ---------- rework from the Sales Board: problems one by one, one photo each ----------
 // Drafts (text + photo) wait on the phone (IndexedDB) until "Send to Workshop Manager".
@@ -7561,6 +7596,15 @@ function renderSectionTasks() {
       (needPh ? '<div><button class="btn btn-outline" onclick="stPhoto(' + id + ')">📷 After photo</button></div>' : '') +
       '<div><button class="btn btn-success" onclick="stEnd(' + id + ',' + (needPh ? 'true' : 'false') + ')">✔ End</button></div></div></div>';
   });
+  // job steps waiting (paint drying etc.) - the next step shows up when the time is over
+  if ((p.stepWait || []).length) {
+    h += '<div class="wb-section">⏳ Waiting between steps (' + p.stepWait.length + ')</div>';
+    p.stepWait.forEach(w => {
+      h += '<div class="wb-inv"><div><b>' + escHtml(w.mn) + '</b> <span class="wb-muted">' + escHtml(w.problem) + '</span>' +
+        '<div class="wb-muted">after "' + escHtml(w.after) + '" → next: <b>' + escHtml(w.step) + '</b> (' + escHtml(w.section) + ', step ' + w.n + ' of ' + w.total + ')</div>' +
+        '<div class="wb-need">ready at ' + new Date(w.readyAt).toLocaleString("en-IN", { day: "numeric", month: "short", hour: "2-digit", minute: "2-digit" }) + '</div></div></div>';
+    });
+  }
   // available tasks
   p.sections.forEach(sec => {
     const list = p.next[sec] || [];
@@ -7571,7 +7615,7 @@ function renderSectionTasks() {
         '<span class="st-rank">' + x.rank + '</span><span style="flex:1"><b>' + escHtml(x.mn) + '</b> <span class="wb-muted">' + escHtml(x.model) + (x.bay ? ' · ' + escHtml(x.bay) : '') + '</span><br>' +
         escHtml(x.problem) + ' <span class="im-tag">' + escHtml(x.prio || "") + '</span>' + (x.std ? '<span class="im-tag">standard</span>' : '') + (x.needsPhoto ? ' 📷' : '') +
         '<div class="wb-muted">→ ' + escHtml(x.job) + (x.hours ? ' · ~' + x.hours + ' h' : '') + '</div>' +
-        (x.hold === 'ok' ? '<div class="wb-need">\u2714 Small job - can be done here in hold bay ' + escHtml(x.bay) + '</div>' : '') +
+        (x.hold === 'ok' ? '<div class="wb-need">\u2714 ' + (x.step ? 'Hold-bay job (step ' + x.step.n + ' of ' + x.step.total + ') - done here in ' : 'Small job - can be done here in hold bay ') + escHtml(x.bay) + '</div>' : '') +
         (x.hold === 'big' ? '<div class="wb-cant">\u26A0 Bigger job (' + (x.hours || '?') + ' h) - move it from hold bay ' + escHtml(x.bay) + ' to a proper bay first</div>' : '') +
         '<div class="st-done-row">' + (x.needsPhoto && !x.after ? '<button class="btn btn-outline wb-small" onclick="event.preventDefault();stPhotoAvail(' + escAttr(JSON.stringify({ machine: x.mn, jobId: x.id })) + ')">\uD83D\uDCF7 After photo</button>' : '') +
         '<button class="btn btn-outline wb-small" onclick="event.preventDefault();stEndAvail(' + escAttr(JSON.stringify({ machine: x.mn, jobId: x.id })) + ',' + (x.needsPhoto && !x.after ? 'true' : 'false') + ')">\u2714 Already done - End</button></div></span></label>';
