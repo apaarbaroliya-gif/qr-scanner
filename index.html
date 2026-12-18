@@ -351,6 +351,14 @@
   .est-line { padding: 10px 12px; margin-bottom: 6px; }
   .est-line select { margin-top: 6px; font-size: 13px; }
   .est-line.skipped { opacity: .55; }
+  .pd-wrap { position: fixed; inset: 0; background: rgba(0,0,0,.45); z-index: 3000; display: flex; align-items: center; justify-content: center; padding: 20px; }
+  .pd-box { background: var(--card, #fff); border-radius: 12px; padding: 16px; width: 100%; max-width: 340px; }
+  .pd-box input[type=date] { width: 100%; margin-top: 10px; font-size: 16px; padding: 10px; }
+  .pd-err { color: var(--danger, #c0392b); font-size: 13px; min-height: 16px; margin-top: 6px; }
+  .hist-row { display: flex; gap: 10px; padding: 7px 0; border-bottom: 1px solid var(--border, #eee); font-size: 13px; }
+  .hist-t { flex: 0 0 74px; font-variant-numeric: tabular-nums; color: var(--muted, #666); font-size: 12px; }
+  .est-dec button { font-size: 12px; padding: 7px 4px; }
+  .insp-subm { background: var(--success); color: #fff; font-weight: 700; font-size: 11px; padding: 2px 7px; border-radius: 10px; }
   .wb-cant { font-size: 12px; color: #ff7b72; margin-top: 3px; font-weight:700; }
   .wb-need { font-size: 12px; color: #79c0ff; margin-top: 3px; font-weight:700; }
   .wb-rw-tag { display:inline-block; font-size: 11px; font-weight:700; color: var(--warning); margin-top: 3px; }
@@ -4889,6 +4897,7 @@ function wbOpenMachine(mn) {
   if (p.pdi && x.pdiStatus !== "Waiting Parts Head" && x.pdiStatus !== "Waiting Sales Manager") h += '<button class="btn btn-primary" onclick="wbOpenPdi()">\u2714 Proceed with PDI</button>';
   }
   if (!p.move && !p.status && !p.pdi && !p.rfs && !p.rework && !p.complete) h += '<div class="wb-muted" style="margin-top:12px">You can view only.</div>';
+  h += '<button class="btn btn-outline" onclick="mvHistory(' + escAttr(JSON.stringify(mn)) + ')">🕘 History (date &amp; time of every step)</button>';
   h += '<div class="alert" id="alert-wb-sheet"></div><button class="btn btn-outline" onclick="wbCloseSheet()">Close</button>';
   document.getElementById("wb-sheet-body").innerHTML = h;
   document.getElementById("wb-sheet").classList.add("show");
@@ -5321,10 +5330,36 @@ function sbOpenMachine(mn) {
       (r.status === "Waiting approval" && p.approveRework ? '<button class="btn btn-primary" onclick="sbRwReview(' + escAttr(JSON.stringify(mn)) + ',' + escAttr(JSON.stringify(r.id)) + ')">Review &amp; approve</button>' : '') +
       '</div>').join("");
   }
+  h += '<button class="btn btn-outline" onclick="mvHistory(' + escAttr(JSON.stringify(mn)) + ')">🕘 History (date &amp; time of every step)</button>';
   h += '<div class="alert" id="alert-wb-sheet"></div><button class="btn btn-outline" onclick="wbCloseSheet()">Close</button>';
   document.getElementById("wb-sheet-body").innerHTML = h;
   document.getElementById("wb-sheet").classList.add("show");
   if (p.raiseRework) sbRwRender();
+}
+// HISTORY: every step of a machine with its exact date and time (newest first)
+async function mvHistory(mn) {
+  const box = document.getElementById("wb-sheet-body");
+  box.innerHTML = '<h3>🕘 ' + escHtml(mn) + ' - history</h3><div class="notif-empty">Loading...</div><button class="btn btn-outline" onclick="wbCloseSheet()">Close</button>';
+  document.getElementById("wb-sheet").classList.add("show");
+  try {
+    const data = await callApi("getMachineHistory", { machine: mn });
+    if (!data.success) { box.innerHTML = '<div class="alert error" style="display:block">' + escHtml(data.error || "Could not load.") + '</div><button class="btn btn-outline" onclick="wbCloseSheet()">Close</button>'; return; }
+    if (data.teams) { try { Object.assign(userTeams, data.teams); } catch (e) {} }
+    const f = t => t ? new Date(t).toLocaleString("en-IN", { day: "2-digit", month: "short", year: "numeric", hour: "2-digit", minute: "2-digit", second: "2-digit" }) : "-";
+    let h = '<h3>🕘 ' + escHtml(mn) + ' - history</h3><div class="wb-muted">' + data.events.length + ' step(s), newest first</div>';
+    let day = "";
+    data.events.forEach(e => {
+      const d = e.at ? new Date(e.at).toLocaleDateString("en-IN", { weekday: "short", day: "numeric", month: "short", year: "numeric" }) : "";
+      if (d !== day) { h += '<div class="wb-section">' + escHtml(d) + '</div>'; day = d; }
+      const bays = e.from || e.to ? (e.from || "-") + ' → ' + (e.to || "-") : "";
+      h += '<div class="hist-row"><div class="hist-t">' + escHtml(f(e.at).split(", ").pop()) + '</div><div><b>' + escHtml(e.event) + '</b>' +
+        (bays ? ' <span class="wb-muted">' + escHtml(bays) + '</span>' : '') + (e.state ? ' <span class="wb-muted">· ' + escHtml(e.state) + '</span>' : '') +
+        (e.note ? '<div class="wb-muted">' + escHtml(e.note) + '</div>' : '') + (e.by ? '<div class="wb-muted">' + escHtml(who(e.by)) + '</div>' : '') + '</div></div>';
+    });
+    if (!data.events.length) h += '<div class="notif-empty">No steps logged yet.</div>';
+    h += '<button class="btn btn-outline" onclick="wbCloseSheet()">Close</button>';
+    box.innerHTML = h;
+  } catch (e) { box.innerHTML = '<div class="alert error" style="display:block">No connection.</div><button class="btn btn-outline" onclick="wbCloseSheet()">Close</button>'; }
 }
 function sbMarkRfs(mn) {
   if (!confirm("Mark " + mn + " as RFS? It leaves the workshop.")) return;
@@ -5388,7 +5423,10 @@ async function sbRwSubmit() {
   const mn = wbSheetCtx.machine;
   const ds = await rwDrafts(mn);
   if (!ds.length) return;
-  if (!confirm("Send " + ds.length + " problem(s) for " + mn + " to the Workshop?")) return;
+  const v0 = sbLocalView(), x0 = v0 && v0.machines.filter(m => m.machineNumber === mn)[0];
+  const openRw = x0 && (x0.rework || []).filter(r => ["Waiting approval", "Waiting for DO", "Open", "In Progress"].indexOf(r.status) !== -1)[0];
+  if (!confirm(openRw ? mn + " already has an open rework request (" + openRw.status + ").\nAdd these " + ds.length + " problem(s) to the SAME request? It goes for approval again."
+    : "Send " + ds.length + " problem(s) for " + mn + " to the Workshop?")) return;
   const al = document.getElementById("alert-wb-sheet");
   showBusyOverlay();
   try {
@@ -5403,7 +5441,7 @@ async function sbRwSubmit() {
     wbQueueAction({ type: "REWORK_RAISE", machine: mn, problems: ds.map(d => ({ text: d.text, fileId: d.fileId, fileName: d.fileName })) });
     await rwDbOp("readwrite", s => { ds.forEach(d => s.delete(d.clientId)); return null; });
     wbCloseSheet();
-    showToast("Sent " + ds.length + " problem(s) to the Workshop.");
+    showToast(openRw ? "Added " + ds.length + " problem(s) to the open rework request." : "Sent " + ds.length + " problem(s) to the Workshop.");
   } catch (e) { showAlert(al, "error", "No connection - the problems and photos are kept on this phone. Try again."); }
   finally { hideBusyOverlay(); }
 }
@@ -5599,10 +5637,10 @@ function renderInspectionList() {
     const i = m.inspection;
     const pend = q.filter(a => a.machine === m.machineNumber).length;
     const status = !i ? '<span class="wb-cant">Not started</span>'
-      : i.status === "Submitted" ? '<span style="color:var(--success);font-weight:700;font-size:12px">✔ Submitted · ' + i.findings + ' problem(s)</span>'
+      : i.status === "Submitted" ? '<span class="insp-subm">✔ SUBMITTED</span> <span class="wb-muted">' + i.findings + ' problem(s)</span>'
       : '<span class="wb-need">' + i.done + '/' + i.total + ' groups · ' + i.findings + ' problem(s)</span>';
     const due = m.dueAt ? (m.daysLeft < 0 ? '<span class="wb-cant">' + (-m.daysLeft) + ' day(s) late</span>' : '<span class="wb-muted">due in ' + m.daysLeft + ' day(s)</span>') : '';
-    const est = m.estimate === "Waiting approval" ? ' <span class="wb-muted">\u23F3 Admin approval</span>' : m.estimate === "Sent back" ? ' <span class="wb-cant">sent back</span>' : '';
+    const est = m.estimate === "Waiting approval" ? ' <span class="wb-muted">\u23F3 Admin decision</span>' : m.estimate === "Sent back" ? ' <span class="wb-cant">sent back</span>' : m.estimate === "Approved" ? ' <span class="wb-muted">\u2714 estimate approved</span>' : '';
     h += '<div class="wb-inv" style="cursor:pointer" onclick="openInspection(\'' + escHtml(m.machineNumber) + '\')"><div><b>' + escHtml(m.machineNumber) + '</b> <span class="wb-muted">' +
       escHtml(m.model) + ' · ' + escHtml(m.bay || "-") + '</span><div>' + status + est + ' \u00B7 ' + due + (pend ? ' <span class="wb-muted">⏳ ' + pend + ' not uploaded</span>' : '') + '</div></div><div class="wb-muted">&rsaquo;</div></div>';
   });
@@ -5649,6 +5687,12 @@ function inspLocal() {
     if (a.transmission) trans = a.transmission;
     if (a.config) Object.keys(a.config).forEach(k => { cfg[k] = a.config[k]; delete cfgPre[k]; });
     if (!a.group) return;
+    if (a.added) {
+      findings = findings.concat((a.problems || []).map(p => ({ issueId: p.issueId, group: a.group, note: p.note || "", photos: 0, by: currentUser })))
+        .concat((a.others || []).map(o => ({ issueId: o.issueId || "", group: a.group, note: o.note || "", photos: 0, by: currentUser, problem: o.text, other: true })));
+      pending[a.group] = true;
+      return;
+    }
     const np = (a.problems || []).length + (a.others || []).length;
     groups[a.group] = { result: np ? "Problems found" : a.result === "NA" ? "N/A" : "All OK", problems: np, by: currentUser, at: a.answeredAt, answers: a.answersOut || {} };
     findings = findings.filter(f => f.group !== a.group).concat((a.problems || []).map(p => ({ issueId: p.issueId, group: a.group, note: p.note || "", photos: 0, by: currentUser })))
@@ -5712,7 +5756,8 @@ async function renderInspection() {
   const lock = L.submitted ? " disabled" : "";
 
   let h = '<h3 style="margin:0">' + escHtml(inspMachine) + ' <span class="wb-muted">' + escHtml(m.model || "") + ' · ' + escHtml(m.bay || "") + '</span></h3>';
-  if (L.submitted) h += '<div class="alert success" style="display:block">✔ Submitted by ' + escHtml(L.st.inspection.startedBy || "") + '. The estimate comes in the next step.</div>';
+  if (L.submitted) h += '<div class="alert success" style="display:block">✔ SUBMITTED' + (L.st.inspection.submittedAt ? ' on ' + new Date(L.st.inspection.submittedAt).toLocaleString("en-IN", { day: "numeric", month: "short", hour: "2-digit", minute: "2-digit" }) : '') +
+    '. The Admin decides each problem in Estimates.' + (inspPack.canAdd ? ' Found something new? Open its group and add it - until the machine is RFS.' : '') + '</div>';
   h += '<div class="wb-seg" style="margin-top:10px">' + ["2WD", "4WD"].map(d => '<button class="' + (L.drive === d ? "on" : "") + '"' + lock + ' onclick="inspSetType(\'drive\',\'' + d + '\')">' + d + '</button>').join("") + '</div>' +
     '<div class="wb-seg">' + ["Manual", "AT", "AMT"].map(t => '<button class="' + (L.trans === t ? "on" : "") + '"' + lock + ' onclick="inspSetType(\'transmission\',\'' + t + '\')">' + t + '</button>').join("") + '</div>';
   if (!L.drive || !L.trans) h += '<div class="wb-warn">Choose drive and transmission first - some check points depend on them.</div>';
@@ -5726,7 +5771,7 @@ async function renderInspection() {
     '<div class="wb-muted" style="margin-top:6px">Check these on the machine and tick the matching problems in their groups.</div></div>';
   h += '<div class="wb-section">📷 Walk-around photos</div><div class="insp-shots">' + inspPack.walkShots.map(s => {
     const n = photoCount("Walk-around", s);
-    return '<button class="insp-shot ' + (n ? "ok" : "") + '"' + lock + ' onclick="inspTakePhoto(\'walk\',\'' + escHtml(s) + '\')">' + (n ? "✔ " : "📷 ") + escHtml(s) + '</button>';
+    return '<button class="insp-shot ' + (n ? "ok" : "") + '" onclick="inspTakePhoto(\'walk\',\'' + escHtml(s) + '\')">' + (n ? "✔ " : "📷 ") + escHtml(s) + '</button>';
   }).join("") + '</div>';
 
   // walk route: stops in order; a stop with nothing left moves down; done groups go below the open ones
@@ -5829,37 +5874,71 @@ async function inspRenderGroup(hiddenCfg) {
   const c = inspGroupCtx, g = c.group, L = inspLocal();
   const waitingPhotos = (await inspPhotosWaiting()).filter(p => p.machine === inspMachine);
   const cnt = id => L.st.photos.filter(p => p.kind === "Problem" && p.key === id).length + waitingPhotos.filter(p => p.kind === "finding" && p.key === id).length;
+  // after submit: the Workshop team can only ADD problems (until RFS); photos can be taken at any time
+  const add = L.submitted && inspPack.canAdd;
   const lock = L.submitted ? " disabled" : "";
   const done = c.pts.filter(p => c.ans[p.id]).length;
-  let h = '<h3>' + escHtml(g) + '</h3><div class="wb-muted">Answer every point: ⚠ Problem, ✔ OK or N/A (not on this machine).' +
+  c.addMode = add;
+  let h = '<h3>' + escHtml(g) + '</h3><div class="wb-muted">' + (add ? 'Submitted - add a problem found later. It goes to the Admin for a decision.'
+    : L.submitted ? 'Submitted.' : 'Answer every point: ⚠ Problem, ✔ OK or N/A (not on this machine).') +
     (hiddenCfg ? ' ' + hiddenCfg + ' point(s) hidden - not on this machine\'s configuration.' : '') + '</div>';
   c.pts.forEach(p => {
-    const a = c.ans[p.id] || "", need = inspPhotoNeeded(p), id = escAttr(JSON.stringify(p.id));
-    h += '<div class="insp-pt3' + (a ? ' ans-' + a : '') + '"><div class="insp-pt3-t">' + escHtml(p.problem) + ' <span class="wb-muted">' + escHtml(p.prio) + (p.value ? ' · ~Rs ' + p.value.toLocaleString("en-IN") : '') + '</span></div>' +
-      '<div class="insp-tri">' +
+    const a = c.ans[p.id] || "", id = escAttr(JSON.stringify(p.id));
+    const isNew = add && c.added && c.added[p.id];
+    const locked = L.submitted && !isNew;
+    h += '<div class="insp-pt3' + (a ? ' ans-' + a : '') + '"><div class="insp-pt3-t">' + escHtml(p.problem) + ' <span class="wb-muted">' + escHtml(p.prio) + (p.value ? ' · ~Rs ' + p.value.toLocaleString("en-IN") : '') + '</span>' +
+      (isNew ? ' <span class="im-tag">added</span>' : '') + '</div>';
+    if (add && a !== "P") h += '<button class="btn btn-outline wb-small" style="margin-top:6px !important" onclick="inspAddProb(' + id + ')">⚠ Add as problem</button>';
+    else if (add && isNew) h += '<button class="btn btn-outline wb-small" style="margin-top:6px !important" onclick="inspAddProb(' + id + ')">✖ Remove (not saved yet)</button>';
+    else h += '<div class="insp-tri">' +
       '<button class="' + (a === "P" ? "on-p" : "") + '"' + lock + ' onclick="inspAns(' + id + ',\'P\')">⚠ Problem</button>' +
       '<button class="' + (a === "OK" ? "on-ok" : "") + '"' + lock + ' onclick="inspAns(' + id + ',\'OK\')">✔ OK</button>' +
-      '<button class="' + (a === "NA" ? "on-na" : "") + '"' + lock + ' onclick="inspAns(' + id + ',\'NA\')">N/A</button></div>' +
-      (a === "P" ? '<input type="text" maxlength="200" placeholder="Note (optional)" value="' + escAttr(c.notes[p.id] || "") + '"' + lock + ' oninput="inspGroupCtx.notes[' + escAttr(JSON.stringify(p.id)) + ']=this.value">' +
-        inspPhotoBtns(p.id, cnt(p.id), lock) : '') +
-      '</div>';
+      '<button class="' + (a === "NA" ? "on-na" : "") + '"' + lock + ' onclick="inspAns(' + id + ',\'NA\')">N/A</button></div>';
+    if (a === "P") h += '<input type="text" maxlength="200" placeholder="Note (optional)" value="' + escAttr(c.notes[p.id] || "") + '"' + (locked ? " disabled" : "") + ' oninput="inspGroupCtx.notes[' + escAttr(JSON.stringify(p.id)) + ']=this.value">' +
+      inspPhotoBtns(p.id, cnt(p.id), "");
+    h += '</div>';
   });
   // OTHER: rare problems of this group (search) + a new problem typed in
   h += '<div class="wb-section">Other problems in ' + escHtml(g) + '</div>';
   c.others.forEach((o, i) => {
-    h += '<div class="insp-pt3 ans-P"><div class="insp-pt3-t">⚠ ' + escHtml(o.text) + (o.issueId ? '' : ' <span class="im-tag">new</span>') +
-      (!L.submitted ? ' <a href="#" onclick="inspGroupCtx.others.splice(' + i + ',1);inspRenderGroup();return false">✖</a>' : '') + '</div>' +
-      '<input type="text" maxlength="200" placeholder="Note (optional)" value="' + escAttr(o.note || "") + '"' + lock + ' oninput="inspGroupCtx.others[' + i + '].note=this.value">' +
-      inspPhotoBtns(o.issueId || inspNewKey(o.text), cnt(o.issueId || inspNewKey(o.text)), lock) + '</div>';
+    const canDel = !L.submitted || (add && o.added);
+    h += '<div class="insp-pt3 ans-P"><div class="insp-pt3-t">⚠ ' + escHtml(o.text) + (o.issueId ? '' : ' <span class="im-tag">new</span>') + (o.added ? ' <span class="im-tag">added</span>' : '') +
+      (canDel ? ' <a href="#" onclick="inspGroupCtx.others.splice(' + i + ',1);inspRenderGroup();return false">✖</a>' : '') + '</div>' +
+      '<input type="text" maxlength="200" placeholder="Note (optional)" value="' + escAttr(o.note || "") + '"' + (canDel ? "" : " disabled") + ' oninput="inspGroupCtx.others[' + i + '].note=this.value">' +
+      inspPhotoBtns(o.issueId || inspNewKey(o.text), cnt(o.issueId || inspNewKey(o.text)), "") + '</div>';
   });
-  if (!L.submitted) {
+  if (!L.submitted || add) {
     h += '<div class="pc-pick"><input id="insp-oth" autocomplete="off" placeholder="Type a problem not in the list above" oninput="inspOtherSearch(this.value)" onfocus="inspOtherSearch(this.value)"' +
       ' onblur="setTimeout(()=>{const l=document.getElementById(\'insp-oth-l\');if(l)l.style.display=\'none\'},200)"><div class="pc-pick-list" id="insp-oth-l"></div></div>';
   }
-  if (!L.submitted) h += '<div class="alert" id="alert-wb-sheet"></div><button class="btn btn-primary" id="insp-save"' + (done < c.pts.length ? ' disabled' : '') + ' onclick="inspSaveGroup()">' +
+  if (add) {
+    const n = Object.keys(c.added || {}).length + c.others.filter(o => o.added).length;
+    h += '<div class="alert" id="alert-wb-sheet"></div><button class="btn btn-primary"' + (n ? '' : ' disabled') + ' onclick="inspSaveAdded()">' + (n ? 'Send ' + n + ' added problem(s) for approval' : 'Add a problem first') + '</button>';
+  } else if (!L.submitted) h += '<div class="alert" id="alert-wb-sheet"></div><button class="btn btn-primary" id="insp-save"' + (done < c.pts.length ? ' disabled' : '') + ' onclick="inspSaveGroup()">' +
     (done < c.pts.length ? 'Answer all points (' + done + ' of ' + c.pts.length + ')' : 'Save group (' + (c.pts.filter(p => c.ans[p.id] === "P").length + c.others.length) + ' problem(s))') + '</button>';
   h += '<button class="btn btn-outline" onclick="wbCloseSheet()">Close</button>';
   document.getElementById("wb-sheet-body").innerHTML = h;
+}
+// after submit: toggle a point as an added problem
+function inspAddProb(id) {
+  const c = inspGroupCtx;
+  c.added = c.added || {};
+  if (c.added[id]) { delete c.added[id]; delete c.ans[id]; }
+  else { c.added[id] = true; c.ans[id] = "P"; }
+  inspRenderGroup();
+}
+function inspSaveAdded() {
+  const c = inspGroupCtx;
+  const probs = Object.keys(c.added || {}).map(id => ({ issueId: id, note: (c.notes[id] || "").trim() }));
+  const others = c.others.filter(o => o.added).map(o => ({ issueId: o.issueId || "", text: o.text, note: (o.note || "").trim() }));
+  if (!probs.length && !others.length) return;
+  const q = inspQ();
+  q.push({ clientId: wbNewId(), machine: inspMachine, group: c.group, added: true, result: "Problems", problems: probs, others: others, seconds: Math.round((Date.now() - c.openedAt) / 1000), answeredAt: Date.now() });
+  inspSaveQ(q);
+  wbCloseSheet();
+  renderInspection();
+  inspUploadAll(false);
+  showToast((probs.length + others.length) + " problem(s) added - the Admin decides them in Estimates.");
 }
 function inspAns(id, v) {
   const c = inspGroupCtx;
@@ -5879,8 +5958,9 @@ function inspOtherSearch(q) {
 }
 function inspOtherAdd(id) {
   const c = inspGroupCtx, inp = document.getElementById("insp-oth");
-  if (id) { const p = c.otherPts.filter(x => x.id === id)[0]; c.others.push({ issueId: id, text: p.problem, note: "" }); }
-  else { const t = inp.value.trim(); if (t.length < 3) return; c.others.push({ issueId: "", text: t, note: "" }); }
+  const added = !!c.addMode;
+  if (id) { const p = c.otherPts.filter(x => x.id === id)[0]; c.others.push({ issueId: id, text: p.problem, note: "", added: added }); }
+  else { const t = inp.value.trim(); if (t.length < 3) return; c.others.push({ issueId: "", text: t, note: "", added: added }); }
   inspRenderGroup();
 }
 
@@ -6025,19 +6105,22 @@ async function inspSubmit() {
   const al = document.getElementById("alert-insp-submit");
   showBusyOverlay();
   try {
+    for (let k = 0; k < 20 && inspUploading; k++) await new Promise(r => setTimeout(r, 500));   // a background upload is still running
     await inspUploadAnswers(true);
     await inspUploadPhotos();
     const waiting = (await inspPhotosWaiting()).filter(p => p.machine === inspMachine).length + inspQ().filter(a => a.machine === inspMachine).length;
-    if (waiting) { showAlert(al, "error", waiting + " answer(s)/photo(s) are still on the phone. Get network and try again."); return; }
-    if (!confirm("Submit the inspection for " + inspMachine + "? Answers can't be changed after this.")) return;
+    if (waiting) { const m = waiting + " answer(s)/photo(s) are still on the phone. Get network and try again."; showAlert(al, "error", m); showToast(m); return; }
+    hideBusyOverlay();
+    if (!confirm("Submit the inspection for " + inspMachine + "? Answers can't be changed after this (new problems can still be added).")) return;
+    showBusyOverlay();
     const data = await callApi("submitInspection", { machine: inspMachine });
-    if (!data.success) { showAlert(al, "error", data.error || "Could not submit."); return; }
+    if (!data.success) { showAlert(al, "error", data.error || "Could not submit."); showToast((data.error || "Could not submit.").split("\n").slice(0, 3).join(" ")); if (al) al.scrollIntoView({ block: "center" }); return; }
     if (data.state) { inspState[inspMachine] = data.state; pcacheSave("insp_state_" + inspMachine, data.state); }
     showToast("Inspection submitted.");
     renderInspection();
     loadNotifications(true);
   } catch (e) {
-    showAlert(al, "error", "No connection. Try again when you have network.");
+    showAlert(al, "error", "No connection. Try again when you have network."); showToast("No connection. Try again when you have network.");
   } finally { hideBusyOverlay(); }
 }
 
@@ -6051,6 +6134,39 @@ let estList = null, estCur = null, estMachine = null;
 function estDraftKey() { return "est_draft_" + (currentUser || "") + "_" + estMachine; }
 function estDraft() { try { return JSON.parse(localStorage.getItem(estDraftKey()) || "{}"); } catch (e) { return {}; } }
 function estSaveDraft(d) { try { localStorage.setItem(estDraftKey(), JSON.stringify(d)); } catch (e) {} }
+// CALENDAR DATE PICKER - no typed dates. Returns "yyyy-mm-dd" or null.
+// opts: { min: days from today (0 = today), max: days from today, value: "yyyy-mm-dd" }
+function pickDate(title, opts) {
+  opts = opts || {};
+  const iso = d => { const x = new Date(d); return x.getFullYear() + "-" + String(x.getMonth() + 1).padStart(2, "0") + "-" + String(x.getDate()).padStart(2, "0"); };
+  const day = 86400000;
+  return new Promise(resolve => {
+    const w = document.createElement("div");
+    w.className = "pd-wrap";
+    w.innerHTML = '<div class="pd-box"><b>' + escHtml(title || "Pick a date") + '</b><input type="date" id="pd-in"' +
+      (opts.min !== undefined ? ' min="' + iso(Date.now() + opts.min * day) + '"' : '') + (opts.max !== undefined ? ' max="' + iso(Date.now() + opts.max * day) + '"' : '') +
+      ' value="' + escAttr(opts.value || "") + '"><div class="pd-err" id="pd-err"></div><div style="display:flex;gap:8px;margin-top:10px">' +
+      '<button class="btn btn-outline" style="margin:0" id="pd-no">Cancel</button><button class="btn btn-primary" style="margin:0" id="pd-ok">OK</button></div></div>';
+    document.body.appendChild(w);
+    const inp = w.querySelector("#pd-in");
+    const done = v => { w.remove(); resolve(v); };
+    w.querySelector("#pd-no").onclick = () => done(null);
+    w.querySelector("#pd-ok").onclick = () => {
+      if (!inp.value) { w.querySelector("#pd-err").textContent = "Pick a date in the calendar."; return; }
+      if (inp.min && inp.value < inp.min) { w.querySelector("#pd-err").textContent = "The date can't be before " + inp.min.split("-").reverse().join("-") + "."; return; }
+      if (inp.max && inp.value > inp.max) { w.querySelector("#pd-err").textContent = "The date can't be after " + inp.max.split("-").reverse().join("-") + "."; return; }
+      done(inp.value);
+    };
+    setTimeout(() => { try { inp.showPicker && inp.showPicker(); } catch (e) { inp.focus(); } }, 50);
+  });
+}
+// "2026-12-20" -> "20 Dec 2026" (other text is shown as it is)
+function fmtDay(v) {
+  const m = /^(\d{4})-(\d{2})-(\d{2})/.exec(String(v || ""));
+  if (!m) return String(v || "");
+  return new Date(+m[1], +m[2] - 1, +m[3]).toLocaleDateString("en-IN", { day: "numeric", month: "short", year: "numeric" });
+}
+
 function rs(n) { return "Rs " + Math.round(Number(n) || 0).toLocaleString("en-IN"); }
 
 async function openEstimateList() {
@@ -6067,10 +6183,11 @@ async function openEstimateList() {
 
 function renderEstimateList() {
   const list = estList.estimates || [];
-  const groups = [["Waiting approval", "Waiting for approval"], ["Sent back", "Sent back to inspection"], ["Approved", "Approved"]];
+  const groups = [["todo", "To decide"], ["Sent back", "Sent back to inspection"], ["Approved", "Approved"]];
+  const todo = e => e.status === "Waiting approval" || e.undecided > 0 || e.budgetStage === "2nd stage";
   let h = "";
   groups.forEach(g => {
-    const items = list.filter(e => e.status === g[0]);
+    const items = list.filter(e => g[0] === "todo" ? todo(e) : e.status === g[0] && !todo(e));
     if (!items.length) return;
     h += '<div class="wb-section">' + g[1] + ' (' + items.length + ')</div>';
     items.forEach(e => {
@@ -6078,6 +6195,8 @@ function renderEstimateList() {
       h += '<div class="wb-inv" style="cursor:pointer" onclick="openEstimate(\'' + escHtml(e.machineNumber) + '\')"><div><b>' + escHtml(e.machineNumber) + '</b> <span class="wb-muted">' +
         escHtml(e.model) + '</span><div>' + rs(e.total) + ' <span class="wb-muted">of budget ' + (e.budget ? rs(e.budget) : 'not set') + '</span>' +
         (e.overBudget === "Yes" ? ' <span class="wb-prio over">over budget</span>' : '') + '</div>' +
+        (e.undecided ? '<div class="wb-cant">' + e.undecided + ' problem(s) to decide</div>' : '') +
+        (e.budgetStage === "2nd stage" ? '<div class="wb-cant">Over budget - 2nd stage</div>' : e.budgetStage === "Sales Head" ? '<div class="wb-need">⏳ Sales Head</div>' : '') +
         (e.status === "Waiting approval" ? '<div class="' + (late ? 'wb-cant' : 'wb-muted') + '">waiting ' + e.waitingDays + ' working day(s)</div>' : '') +
         (e.status === "Approved" ? '<div class="wb-muted">✔ ' + escHtml(e.approvedBy) + ' · ' + new Date(e.approvedAt).toLocaleDateString("en-IN") + '</div>' : '') +
         '</div><div class="wb-muted">&rsaquo;</div></div>';
@@ -6100,7 +6219,7 @@ async function openEstimate(mn) {
   } catch (e) { if (!estCur) showAlert(document.getElementById("alert-est"), "error", "No connection."); }
 }
 
-// Lines with the phone's unsaved changes applied, and live totals (same job counted once).
+// Lines with the phone's unsaved changes (solution / decision) applied.
 function estLocal() {
   const d = estDraft();
   const lines = estCur.lines.map(l => {
@@ -6110,84 +6229,121 @@ function estLocal() {
       const o = l.options.filter(x => x.id === ch.solutionId)[0];
       if (o) Object.assign(out, { solutionId: o.id, job: o.label.replace(/^L\w+ · /, ""), hours: o.hours, parts: o.parts, outside: o.outside, level: o.label.split(" ")[0].slice(1) });
     }
-    if (typeof ch.include === "boolean") { out.include = ch.include; out.skipReason = ch.skipReason || ""; }
+    if (ch.decision) out.decision = ch.decision;
     out.changed = !!d[l.lineId];
     return out;
   });
-  const seen = {};
-  let parts = 0, outside = 0, hours = 0;
-  lines.forEach(l => {
-    l.countedIn = "";
-    if (!l.include) return;
-    const k = String(l.job).toLowerCase();
-    if (seen[k]) { l.countedIn = seen[k]; return; }
-    seen[k] = l.lineId; parts += l.parts; outside += l.outside; hours += l.hours;
-  });
   const e = estCur.estimate;
-  const total = parts + outside;
-  return { lines, parts, outside, hours, total, over: e.budget > 0 && total > e.budget, changes: Object.keys(d).length };
+  // same job counted once
+  const seen = {}, seenM = {};
+  let jobs = 0, must = 0, hours = 0;
+  lines.forEach(l => {
+    const k = String(l.job).toLowerCase(), c = (l.parts || 0) + (l.outside || 0);
+    l.countedIn = "";
+    if (l.state === "Yes") { if (seen[k]) l.countedIn = seen[k]; else { seen[k] = l.lineId; jobs += c; hours += l.hours; } }
+    if (l.decision === "Must do" && !seenM[k]) { seenM[k] = 1; must += c; }
+  });
+  const undecided = lines.filter(l => !l.decision).length;
+  return { lines, jobs, must, hours, undecided, over: e.budget > 0 && must > e.budget, changes: Object.keys(d).length };
 }
 
+const EST_DEC_SHORT = { "Must do": "Must do", "Only if budget allows": "If budget", "Not required": "Not required" };
 function renderEstimate() {
   const e = estCur.estimate, L = estLocal();
-  const editable = e.status === "Waiting approval" && (estCur.canApprove || estCur.canApproveOverBudget);
+  const can = estCur.canApprove || estCur.canApproveOverBudget;
+  const editable = can && e.status !== "Sent back";
   const days = e.stockIn ? Math.floor((Date.now() - e.stockIn) / 86400000) : null;
   let h = '<h3 style="margin:0">' + escHtml(e.machineNumber) + ' <span class="wb-muted">' + escHtml(e.model) + ' · ' + escHtml(e.rcNo) + '</span></h3>' +
     '<div class="wb-muted">Status: <b>' + escHtml(e.status) + '</b>' + (e.approvedBy ? ' by ' + escHtml(who(e.approvedBy)) : '') +
     (days != null ? ' · Clock 1: ' + days + ' d since stock-in' : '') + '</div>';
   if (e.sentBackNote && e.status !== "Approved") h += '<div class="wb-warn">Sent back: ' + escHtml(e.sentBackNote) + '</div>';
-  h += '<div class="est-totals"><div><span>Parts</span><b>' + rs(L.parts) + '</b></div><div><span>Outside work</span><b>' + rs(L.outside) + '</b></div>' +
-    '<div><span>Total</span><b class="' + (L.over ? 'wb-cant' : '') + '">' + rs(L.total) + '</b></div><div><span>Budget</span><b>' + (e.budget ? rs(e.budget) : 'not set') + '</b></div></div>' +
-    '<div class="wb-muted">' + L.hours.toFixed(1) + ' work hours (labour not counted in the total)' + (L.over ? ' · <span class="wb-cant">over budget - Admin approves</span>' : '') + '</div>';
+  h += '<div class="est-totals"><div><span>Jobs started</span><b>' + rs(L.jobs) + '</b></div><div><span>Must do</span><b class="' + (L.over ? 'wb-cant' : '') + '">' + rs(L.must) + '</b></div>' +
+    '<div><span>Budget</span><b>' + (e.budget ? rs(e.budget) : 'not set') + '</b></div><div><span>To decide</span><b class="' + (L.undecided ? 'wb-cant' : '') + '">' + L.undecided + '</b></div></div>' +
+    '<div class="wb-muted">' + L.hours.toFixed(1) + ' work hours on started jobs · Must do goes first (A, B, C), "If budget" only while everything fits the budget.</div>';
+  if (e.budgetStage === "2nd stage") {
+    const pct = e.budget ? Math.round(100 * e.mustTotal / e.budget) : 0;
+    h += '<div class="wb-warn">⚠ Must do is over budget: ' + rs(e.mustTotal) + ' vs ' + rs(e.budget) + ' (' + pct + '%). Change decisions below, or approve.' +
+      (e.mustTotal > e.overLimit ? ' Above 120% (' + rs(e.overLimit) + ') it goes to the Sales Head.' : '') + '</div>' +
+      (editable && !L.changes ? '<button class="btn btn-danger" onclick="estStage2()">' + (e.mustTotal > e.overLimit ? 'Send to Sales Head (over 120%)' : 'Approve over budget (2nd stage)') + '</button>' : '');
+  } else if (e.budgetStage === "Sales Head") h += '<div class="wb-need">⏳ Over 120% of the budget - waiting for the Sales Head' + (e.stage2By ? ' (2nd stage by ' + escHtml(who(e.stage2By)) + ')' : '') + '</div>';
   if (e.skippedPaperLines && e.skippedPaperLines.length) h += '<div class="wb-muted" style="margin-top:6px">Left out (paper lines not matched): ' + e.skippedPaperLines.map(escHtml).join(", ") + '</div>';
-  let sec = "";
-  L.lines.forEach(l => {
+  if (editable && L.undecided) {
+    h += '<div class="card" style="margin-top:10px"><b>' + L.undecided + ' problem(s) not decided yet</b><div class="wb-muted">Decide one by one below, or set all of them at once:</div><div class="wb-seg" style="margin-top:6px">' +
+      (estCur.decisions || []).map(d => '<button onclick="estDecideAll(' + escAttr(JSON.stringify(d)) + ')">' + escHtml(EST_DEC_SHORT[d] || d) + '</button>').join("") + '</div></div>';
+  }
+  // undecided first, then by section
+  const lines = L.lines.slice().sort((a, b) => ((a.decision ? 1 : 0) - (b.decision ? 1 : 0)) || (a.section < b.section ? -1 : a.section > b.section ? 1 : 0));
+  let sec = "", firstDecided = true;
+  lines.forEach(l => {
+    if (l.decision && firstDecided && L.undecided) { h += '<div class="wb-section" style="margin-top:16px">Decided</div>'; firstDecided = false; sec = ""; }
     if (l.section !== sec) { h += '<div class="wb-section">' + escHtml(l.section) + '</div>'; sec = l.section; }
-    h += '<div class="card est-line ' + (l.include ? "" : "skipped") + '"><div><b>' + escHtml(l.problem) + '</b> <span class="wb-muted">' + escHtml(l.prio) + (l.changed ? ' · ✎ changed' : '') + '</span></div>';
-    if (editable && l.options.length > 1) {
+    const st = l.changed ? '<span class="wb-muted">✎ not saved yet</span>'
+      : l.state === "Yes" ? '<span class="im-ok">✔ job started</span>'
+      : l.state === "No" ? '<span class="wb-muted">✖ ' + escHtml(l.skipReason || "not required") + '</span>'
+      : '<span class="wb-need">⏳ ' + escHtml(l.waitReason || "waiting") + '</span>';
+    h += '<div class="card est-line ' + (l.decision === "Not required" ? "skipped" : "") + '"><div><b>' + escHtml(l.problem) + '</b> <span class="wb-muted">' + escHtml(l.prio) + '</span></div>';
+    if (editable && l.options.length > 1 && l.state !== "Yes") {
       h += '<select onchange="estSetSol(\'' + l.lineId + '\', this.value)">' + l.options.map(o => '<option value="' + o.id + '"' + (o.id === l.solutionId ? " selected" : "") + '>' +
         escHtml(o.label) + ' · ' + rs(o.parts + o.outside) + ' · ' + o.hours + ' h</option>').join("") + '</select>';
     } else h += '<div class="wb-muted">' + escHtml(l.job) + '</div>';
-    h += '<div class="wb-muted">' + (l.countedIn ? 'same job already counted' : rs(l.parts + l.outside) + (l.outside ? ' (outside ' + rs(l.outside) + ')' : '')) + ' · ' + l.hours + ' h' +
-      (!l.include ? ' · <span class="wb-cant">skipped: ' + escHtml(l.skipReason) + '</span>' : '') + '</div>';
-    if (editable) h += '<button class="btn btn-outline wb-small" style="margin-top:6px !important" onclick="estToggle(\'' + l.lineId + '\',' + (l.include ? 'false' : 'true') + ')">' + (l.include ? 'Skip this' : 'Include again') + '</button>';
+    h += '<div class="wb-muted">' + (l.countedIn ? 'same job already counted' : rs(l.parts + l.outside) + (l.outside ? ' (outside ' + rs(l.outside) + ')' : '')) + ' · ' + l.hours + ' h · ' + st + '</div>';
+    if (editable) h += '<div class="wb-seg est-dec" style="margin-top:6px">' + (estCur.decisions || []).map(d =>
+      '<button class="' + (l.decision === d ? "on" : "") + '" onclick="estDecide(\'' + l.lineId + '\',' + escAttr(JSON.stringify(d)) + ')">' + escHtml(EST_DEC_SHORT[d] || d) + '</button>').join("") + '</div>';
+    else if (l.decision) h += '<div class="wb-muted">Decision: <b>' + escHtml(l.decision) + '</b>' + (l.decidedBy ? ' · ' + escHtml(who(l.decidedBy)) : '') + '</div>';
     h += '</div>';
   });
   if (editable) {
-    h += '<div class="alert" id="alert-est-act" style="white-space:pre-line"></div>' +
-      (L.changes ? '<button class="btn btn-outline" onclick="estSend(false)">Save ' + L.changes + ' change(s)</button>' : '') +
-      '<button class="btn btn-success" onclick="estSend(true)">Approve estimate</button>' +
-      '<button class="btn btn-outline" onclick="estSendBack()">Send back to inspection…</button>';
-  } else if (e.status === "Waiting approval") h += '<div class="wb-muted" style="margin-top:12px">Only the Workshop / Admin can approve.</div>';
+    h += '<div class="alert" id="alert-est-act" style="white-space:pre-line"></div>';
+    if (L.changes) h += '<div style="position:sticky;bottom:8px;z-index:5"><button class="btn btn-success" onclick="estSend()">Save ' + L.changes + ' decision(s)' +
+      (L.undecided ? ' · ' + L.undecided + ' still to decide' : e.status !== "Approved" ? ' · approves the estimate' : '') + '</button></div>';
+    if (e.status === "Waiting approval") h += '<button class="btn btn-outline" onclick="estSendBack()">Send back to inspection…</button>';
+  } else if (e.status === "Waiting approval") h += '<div class="wb-muted" style="margin-top:12px">Only the Admin decides the estimate.</div>';
   document.getElementById("est-body").innerHTML = h;
 }
 
 function estSetSol(lineId, solId) { const d = estDraft(); d[lineId] = Object.assign(d[lineId] || {}, { lineId: lineId, solutionId: solId }); estSaveDraft(d); renderEstimate(); }
-function estToggle(lineId, include) {
-  let reason = "";
-  if (!include) { reason = prompt("Why skip it? (e.g. not needed, sell as is, customer will do)"); if (!reason) return; }
-  const d = estDraft(); d[lineId] = Object.assign(d[lineId] || {}, { lineId: lineId, include: include, skipReason: reason }); estSaveDraft(d); renderEstimate();
+function estDecide(lineId, dec) {
+  const d = estDraft(), l = estCur.lines.filter(x => x.lineId === lineId)[0];
+  if (l && l.decision === dec && d[lineId]) { delete d[lineId].decision; if (!d[lineId].solutionId) delete d[lineId]; }
+  else d[lineId] = Object.assign(d[lineId] || {}, { lineId: lineId, decision: dec });
+  estSaveDraft(d); renderEstimate();
 }
-async function estSend(approve) {
+function estDecideAll(dec) {
+  const L = estLocal(), open = L.lines.filter(l => !l.decision);
+  if (!open.length || !confirm('Set ' + open.length + ' undecided problem(s) to "' + dec + '"?')) return;
+  const d = estDraft();
+  open.forEach(l => { d[l.lineId] = Object.assign(d[l.lineId] || {}, { lineId: l.lineId, decision: dec }); });
+  estSaveDraft(d); renderEstimate();
+}
+async function estSend() {
   const al = document.getElementById("alert-est-act");
-  const L = estLocal();
-  if (approve && !confirm("Approve " + rs(L.total) + " for " + estMachine + "? Clock 2 starts now.")) return;
   showBusyOverlay();
   try {
-    const data = await callApi("saveEstimate", { machine: estMachine, changes: Object.values(estDraft()), approve: approve });
-    if (data.success || data.saved) { estSaveDraft({}); }
+    const data = await callApi("saveEstimate", { machine: estMachine, changes: Object.values(estDraft()) });
     if (data.success) {
+      estSaveDraft({});
       estCur = data; pcacheSave("est_" + estMachine, data); renderEstimate();
       const pc = data.partsCheck;
-      showToast(approve ? "Estimate approved." + (pc ? " Parts checked: " + pc.checked + (pc.short ? ", " + pc.short + " short - Parts Room alerted." : ", all in stock.") : "") : "Saved.");
+      showToast((data.approvedNow ? "Estimate approved - jobs start." : data.started ? data.started + " job(s) started." : "Decisions saved.") +
+        (pc ? " Parts checked: " + pc.checked + (pc.short ? ", " + pc.short + " short - Parts Room alerted." : ", all in stock.") : ""));
       estList = null; loadNotifications(true);
-    }
-    else {
-      const msg = data.error || "Could not save.";
-      if (data.saved) { await openEstimate(estMachine); }
-      showAlert(document.getElementById("alert-est-act") || document.getElementById("alert-est"), "error", msg);
-    }
-  } catch (e) { showAlert(al, "error", "No connection - your changes are kept on this phone."); }
+    } else { showAlert(al || document.getElementById("alert-est"), "error", data.error || "Could not save."); showToast(data.error || "Could not save."); }
+  } catch (e) { showAlert(al, "error", "No connection - your decisions are kept on this phone."); }
+  finally { hideBusyOverlay(); }
+}
+async function estStage2() {
+  const e = estCur.estimate;
+  const toSales = e.mustTotal > e.overLimit;
+  if (!confirm(toSales ? "Must do is above 120% of the budget. Send " + estMachine + " to the Sales Head for approval?"
+    : "Approve Must do of " + rs(e.mustTotal) + " (budget " + rs(e.budget) + ") for " + estMachine + "? The waiting Must do jobs start.")) return;
+  showBusyOverlay();
+  try {
+    const data = await callApi("estStage2", { machine: estMachine });
+    if (!data.success) { showToast(data.error || "Could not save."); showAlert(document.getElementById("alert-est-act") || document.getElementById("alert-est"), "error", data.error || "Could not save."); return; }
+    estCur = data; pcacheSave("est_" + estMachine, data); renderEstimate();
+    showToast(data.toSales ? "Sent to the Sales Head." : "Over budget approved - Must do jobs start.");
+    estList = null; loadNotifications(true);
+  } catch (e) { showToast("No connection."); }
   finally { hideBusyOverlay(); }
 }
 async function estSendBack() {
@@ -7452,7 +7608,7 @@ function renderPartsNeeded() {
     byMn[mn].forEach(a => {
       h += '<div class="card sr-card' + (a.status === "Open" ? ' pr-late' : '') + '"><div><b>' + escHtml(a.part) + '</b>' + (a.kind && a.kind !== "Zoho item" ? ' <span class="im-tag">' + escHtml(a.kind.toLowerCase()) + '</span>' : '') + '</div>' +
         (a.photo ? '<a href="#" onclick="event.preventDefault();pnShowPhoto(' + escAttr(JSON.stringify(a.photo)) + ')">\uD83D\uDCF7 photo of the part</a> <span class="wb-muted">by ' + escHtml(a.by) + '</span>' : '') +
-        '<div>Need ' + a.qty + ' · <span class="' + (a.stock < a.qty ? 'wb-cant' : 'im-ok') + '">in stock ' + a.stock + '</span>' + (a.status === "Ordered" ? ' · 🚚 ordered' + (a.expected ? ', expected ' + escHtml(a.expected) : '') : '') + '</div>' +
+        '<div>Need ' + a.qty + ' · <span class="' + (a.stock < a.qty ? 'wb-cant' : 'im-ok') + '">in stock ' + a.stock + '</span>' + (a.status === "Ordered" ? ' · 🚚 ordered' + (a.expected ? ', expected ' + escHtml(fmtDay(a.expected)) : '') : '') + '</div>' +
         '<div class="wb-muted">' + escHtml(a.problem) + ' → ' + escHtml(a.job) + '</div>' +
         '<div class="wb-muted" style="font-size:11px">' + escHtml(a.basis) + (a.key ? ' · ' + escHtml(a.key) : '') + '</div>';
       if (p.canDecide) h += '<div class="sr-row"><div><button class="btn btn-outline" onclick="pnDecide(\'' + a.id + '\',\'ordered\')">🚚 Ordered</button></div>' +
@@ -7475,7 +7631,7 @@ async function pnShowPhoto(fileId) {
 }
 async function pnDecide(id, decision) {
   const body = { id: id, decision: decision };
-  if (decision === "ordered") { const e = prompt("Expected date (e.g. 18 Dec)", ""); if (e === null) return; body.expected = e; }
+  if (decision === "ordered") { const e = await pickDate("When is the part expected?", { min: 0 }); if (!e) return; body.expected = e; }
   if (decision === "notNeeded") { const n = prompt("Why not needed? (e.g. different part fits this machine)"); if (!n || n.trim().length < 3) return; body.note = n.trim(); }
   showBusyOverlay();
   try {
