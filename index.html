@@ -900,6 +900,15 @@
     <div id="pn-body"></div>
   </div>
 
+  <div class="screen" id="screen-pi">
+    <div class="topbar" style="margin-right:48px">
+      <button class="btn-outline" onclick="goHome()">&larr; Back</button>
+      <span class="page-title" style="flex:1">Parts Issues</span>
+    </div>
+    <div class="alert" id="alert-pi" style="white-space:pre-line"></div>
+    <div id="pi-body"></div>
+  </div>
+
   <!-- SCREEN: SALES BOARD -->
   <div class="screen" id="screen-sboard">
     <div class="topbar" style="margin-right:48px">
@@ -1108,6 +1117,7 @@ const MODULE_META = {
   "Jobs Done": { icon: "&#128736;", desc: "Close each problem when fixed, with an after photo" },
   "Parts Return": { icon: "&#128230;", desc: "Parts room: confirm parts returned or sent to another machine" },
   "Parts Needed": { icon: "&#128722;", desc: "Parts the approved jobs will need that are short in stock" },
+  "Parts Issues": { icon: "&#9888;&#65039;", desc: "Parts Head: every parts problem in one list - fix it, then Resolved" },
   "Parts Check": { icon: "&#128203;", desc: "Parts team: verify 20 parts a day - every field + photos" },
   "Section Tasks": { icon: "&#9881;", desc: "Team leads: start, pause and end your section's jobs" }
 };
@@ -1296,6 +1306,7 @@ const SCREEN_REFRESH_FUNCTIONS = {
   "screen-jobs": () => openJobs(true),
   "screen-pr": () => openPartsReturn(),
   "screen-pn": () => openPartsNeeded(true),
+  "screen-pi": () => openPartsIssues(true),
   "screen-st": () => openSectionTasks(),
   "screen-pc": () => openPartsCheck(),
   "screen-est": () => openEstimate(estMachine),
@@ -1622,6 +1633,14 @@ function renderNotifications(items, builtAt) {
       list.appendChild(div);
       return;
     }
+    if (it.action && it.action.kind === "partPhotos") {
+      const id = it.action.id;
+      div.innerHTML = '<h4>' + escHtml(it.title || "") + '</h4>' + (it.detail ? '<p>' + escHtml(it.detail) + '</p>' : '') +
+        '<div class="sr-row ap-row"><div><button class="btn btn-outline" onclick="ppTake(' + escAttr(JSON.stringify(id)) + ')">📷 Take photo <span id="pp-n-' + escAttr(id) + '"></span></button></div>' +
+        '<div><button class="btn btn-success" onclick="ppSend(' + escAttr(JSON.stringify(id)) + ')">✔ Send to Parts Room</button></div></div>';
+      list.appendChild(div);
+      return;
+    }
     div.innerHTML = '<h4>' + escHtml(it.title || "") + '</h4>' +
       (it.detail ? '<p>' + escHtml(it.detail) + '</p>' : '') +
       (it.module ? '<div class="notif-open">Open ' + escHtml(it.module || "") + ' &rsaquo;</div>' : '');
@@ -1738,6 +1757,10 @@ async function openModule(mod) {
     hideAlert(document.getElementById("alert-pn"));
     showScreen("screen-pn");
     await openPartsNeeded(false);
+  } else if (mod === "Parts Issues") {
+    hideAlert(document.getElementById("alert-pi"));
+    showScreen("screen-pi");
+    await openPartsIssues(false);
   } else if (mod === "Section Tasks") {
     hideAlert(document.getElementById("alert-st"));
     showScreen("screen-st");
@@ -7109,6 +7132,56 @@ function pcBack() {
   if (pcPart) { pcPart = null; document.getElementById("pc-title").textContent = "Parts Check"; renderPartsCheck(); window.scrollTo(0, 0); return; }
   goHome();
 }
+// ---- PHYSICAL COUNT: today's 20 (after all are verified) + a one-time list of parts verified before ----
+let pcCountQ = "";
+function pcCountLeft() {
+  const c = pcPack.count; if (!c) return 0;
+  return (c.dailyReady ? c.daily.filter(d => !d.counted).length : 0) + c.onetime.length;
+}
+function pcCountRow(name, soh, list, counted) {
+  const k = escAttr(JSON.stringify(name)), id = "pcq-" + btoa(unescape(encodeURIComponent(name))).replace(/[^A-Za-z0-9]/g, "").slice(0, 40);
+  if (counted) return '<div class="wb-inv"><div><b>' + escHtml(name) + '</b><div class="im-ok">✔ ' + counted.qty + ' counted at ' + new Date(counted.at).toLocaleTimeString("en-IN", { hour: "2-digit", minute: "2-digit", second: "2-digit" }) + '</div></div></div>';
+  return '<div class="wb-inv"><div style="flex:1"><b>' + escHtml(name) + '</b><div class="wb-muted">Zoho stock now ' + soh + '</div></div>' +
+    '<div style="display:flex;gap:6px;align-items:center"><input type="number" inputmode="decimal" min="0" id="' + id + '" placeholder="Qty" style="width:74px;margin:0">' +
+    '<button class="btn btn-success wb-small" style="margin:0 !important;width:auto" onclick="pcSaveCount(' + k + ',\'' + list + '\',\'' + id + '\')">Save</button></div></div>';
+}
+function pcCountHtml() {
+  const c = pcPack.count;
+  let h = '<div class="wb-muted">Count what is physically on the rack <b>now</b>. Each quantity is saved with its exact time. Every morning at 7:00 the app updates "Phy Qty" in Zoho Item Stock: your count + what changed in Zoho after it.</div>';
+  h += '<div class="wb-section">Today\'s parts (' + c.daily.filter(d => d.counted).length + ' of ' + c.daily.length + ' counted)</div>';
+  if (!c.dailyReady) h += '<div class="wb-need">Verify all of today\'s parts first - then count all of them here in one go.</div>';
+  else c.daily.forEach(d => { h += pcCountRow(d.name, d.soh, "daily", d.counted); });
+  h += '<div class="wb-section">Parts verified before - count once (' + c.onetime.length + ' left)</div>';
+  if (!c.onetime.length) h += '<div class="notif-empty">✅ Every verified part has a count.</div>';
+  else {
+    h += '<input type="text" placeholder="Search part / rack" value="' + escAttr(pcCountQ) + '" oninput="pcCountQ=this.value;pcRenderCountList()">';
+    h += '<div id="pc-count-list">' + pcCountListHtml() + '</div>';
+  }
+  return h;
+}
+function pcCountListHtml() {
+  const q = pcCountQ.trim().toLowerCase().split(/\s+/).filter(Boolean);
+  const hits = pcPack.count.onetime.filter(o => q.every(w => (o.name + " " + o.rack + " " + o.bin).toLowerCase().indexOf(w) !== -1));
+  return hits.slice(0, 60).map(o => pcCountRow(o.name, o.soh, "onetime", null) + (o.rack || o.bin ? '' : '')).join("") +
+    (hits.length > 60 ? '<div class="wb-muted">' + (hits.length - 60) + ' more - search to find them.</div>' : '');
+}
+function pcRenderCountList() { const el = document.getElementById("pc-count-list"); if (el) el.innerHTML = pcCountListHtml(); }
+async function pcSaveCount(part, list, inputId) {
+  const inp = document.getElementById(inputId);
+  const v = inp ? inp.value.trim() : "";
+  if (v === "" || isNaN(Number(v)) || Number(v) < 0) { showToast("Type the quantity you counted."); return; }
+  if (inp) inp.disabled = true;
+  try {
+    const d = await callApi("savePartCount", { part: part, qty: Number(v), list: list });
+    if (!d.success) { showToast(d.error || "Not saved."); if (inp) inp.disabled = false; return; }
+    const c = pcPack.count;
+    if (list === "daily") { const x = c.daily.find(y => y.name === d.part); if (x) x.counted = { qty: d.qty, at: d.at }; }
+    else c.onetime = c.onetime.filter(o => o.name !== d.part);
+    showToast("✔ " + d.part + ": " + d.qty + " saved.");
+    renderPartsCheck();
+  } catch (e) { showToast("No connection - not saved."); if (inp) inp.disabled = false; }
+}
+
 function renderPartsCheck() {
   const p = pcPack;
   const done = p.items.filter(i => i.list.status === "Verified").length;
@@ -7119,8 +7192,11 @@ function renderPartsCheck() {
     '<div class="wb-muted">Whole Parts Master: ' + p.totals.verified + ' of ' + p.totals.parts + ' parts verified.</div>';
   h += '<div class="lrn-tabs"><button class="' + (pcTab === "t" ? "on" : "") + '" onclick="pcTab=\'t\';renderPartsCheck()">Today (' + left.length + ' left)</button>' +
     (p.canReview ? '<button class="' + (pcTab === "i" ? "on" : "") + '" onclick="pcTab=\'i\';renderPartsCheck()">Issues (' + p.issues.length + ')</button>' : '') +
+    (p.canCheck && p.count ? '<button class="' + (pcTab === "c" ? "on" : "") + '" onclick="pcTab=\'c\';renderPartsCheck()">Count (' + pcCountLeft() + ')</button>' : '') +
     '<button class="' + (pcTab === "d" ? "on" : "") + '" onclick="pcTab=\'d\';renderPartsCheck()">Done</button></div>';
-  if (pcTab === "t") {
+  if (pcTab === "c" && p.count) {
+    h += pcCountHtml();
+  } else if (pcTab === "t") {
     if (!left.length) h += '<div class="notif-empty">\u2705 All of today\'s parts are verified.</div>';
     const row = i => {
       const dr = pcDraft(i.name);
@@ -7611,7 +7687,10 @@ function renderPartsNeeded() {
         '<div>Need ' + a.qty + ' · <span class="' + (a.stock < a.qty ? 'wb-cant' : 'im-ok') + '">in stock ' + a.stock + '</span>' + (a.status === "Ordered" ? ' · 🚚 ordered' + (a.expected ? ', expected ' + escHtml(fmtDay(a.expected)) : '') : '') + '</div>' +
         '<div class="wb-muted">' + escHtml(a.problem) + ' → ' + escHtml(a.job) + '</div>' +
         '<div class="wb-muted" style="font-size:11px">' + escHtml(a.basis) + (a.key ? ' · ' + escHtml(a.key) : '') + '</div>';
-      if (p.canDecide) h += '<div class="sr-row"><div><button class="btn btn-outline" onclick="pnDecide(\'' + a.id + '\',\'ordered\')">🚚 Ordered</button></div>' +
+      if (a.photoReq === "Asked") h += '<div class="wb-need">📷 Photos asked from the workshop' + (a.photoAskedBy ? ' by ' + escHtml(who(a.photoAskedBy)) : '') + ' - waiting</div>';
+      else if (a.photoReq === "Received") h += '<a href="#" onclick="event.preventDefault();pnPartPhotos(' + escAttr(JSON.stringify(a.part)) + ')">📷 Photos from the workshop' + (a.photoSentBy ? ' (' + escHtml(who(a.photoSentBy)) + ')' : '') + ' - view</a>';
+      if (p.canAskPhotos && a.photoReq !== "Asked") h += '<div><a href="#" class="wb-muted" onclick="pnAskPhotos(\'' + a.id + '\');return false">📷 Ask the workshop for proper photos of this part</a></div>';
+      if (p.canDecide) h += '<div class="sr-row"><div><button class="btn btn-outline" onclick="pnDecide(\'' + a.id + '\',\'ordered\')">' + (a.status === "Ordered" ? '📅 New date' : '🚚 Ordered') + '</button></div>' +
         '<div><button class="btn btn-success" onclick="pnDecide(\'' + a.id + '\',\'issued\')">✔ Issued</button></div></div>' +
         '<a href="#" class="wb-muted" onclick="pnDecide(\'' + a.id + '\',\'notNeeded\');return false">not needed for this machine</a>';
       h += '</div>';
@@ -7621,6 +7700,109 @@ function renderPartsNeeded() {
     '<div class="wb-muted">' + escHtml(a.status) + (a.prBy ? ' by ' + escHtml(who(a.prBy)) : '') + (a.note ? ': ' + escHtml(a.note) : '') + '</div></div></div>').join("");
   document.getElementById("pn-body").innerHTML = h;
 }
+// ============================================================
+// PARTS ISSUES - Parts Head resolves; Admin views (and closes deleted Zoho lines)
+// ============================================================
+let piPack = null, piShowDone = false;
+async function openPartsIssues(force) {
+  const al = document.getElementById("alert-pi");
+  const c = pcacheLoad("pi_" + currentUser);
+  if (c && c.v && !force) { piPack = c.v; renderPartsIssues(); }
+  else if (!piPack) document.getElementById("pi-body").innerHTML = '<div class="notif-empty">Loading...</div>';
+  try {
+    const d = await callApi("getPartsIssues", { showResolved: piShowDone });
+    if (!d.success) { showAlert(al, "error", d.error || "Could not load."); return; }
+    if (d.teams) { try { Object.assign(userTeams, d.teams); } catch (e) {} }
+    piPack = d; pcacheSave("pi_" + currentUser, d); hideAlert(al); renderPartsIssues();
+  } catch (e) { if (!piPack) showAlert(al, "error", "No connection."); }
+}
+function renderPartsIssues() {
+  const p = piPack;
+  const open = p.issues.filter(x => x.status === "Open"), done = p.issues.filter(x => x.status !== "Open");
+  const canAny = open.some(x => x.canResolve);
+  let h = '<div class="wb-muted">Parts Check data problems, Zoho lines that can\'t be matched or have no cost, and the daily analysis findings. Fix it in Zoho / the Master, then press Resolved.' +
+    (!canAny && open.length ? ' <b>View only</b> - the Parts Head resolves these.' : '') + '</div>';
+  if (!open.length) h += '<div class="notif-empty">✅ No open parts issue.</div>';
+  let src = "";
+  open.forEach(x => {
+    const s = x.forAdmin ? "For the Admin to verify" : x.source;
+    if (s !== src) { h += '<div class="wb-section">' + escHtml(s) + ' (' + open.filter(y => (y.forAdmin ? "For the Admin to verify" : y.source) === s).length + ')</div>'; src = s; }
+    h += '<div class="card sr-card' + (x.forAdmin ? ' pr-late' : '') + '"><div><b>' + escHtml(x.part) + '</b>' + (x.machine ? ' <span class="wb-muted">' + escHtml(x.machine) + '</span>' : '') + '</div>' +
+      '<div style="white-space:pre-line;font-size:13px;margin-top:4px">' + escHtml(x.issue) + '</div>' +
+      '<div class="wb-muted" style="font-size:11px">' + escHtml(x.source) + (x.by ? ' · ' + escHtml(who(x.by)) : '') + (x.at ? ' · ' + new Date(x.at).toLocaleString("en-IN", { day: "numeric", month: "short", hour: "2-digit", minute: "2-digit" }) : '') + '</div>' +
+      (x.canResolve ? '<button class="btn btn-success" onclick="piResolve(' + escAttr(JSON.stringify(x.key)) + ')">✔ Resolved</button>' : '') + '</div>';
+  });
+  h += '<a href="#" class="wb-muted" onclick="piShowDone=!piShowDone;openPartsIssues(true);return false">' + (piShowDone ? 'Hide resolved' : 'Show resolved') + '</a>';
+  if (piShowDone && done.length) h += '<div class="wb-section">Resolved</div>' + done.slice(0, 60).map(x => '<div class="wb-inv"><div><b>' + escHtml(x.part) + '</b> <span class="wb-muted">' + escHtml(x.source) + '</span>' +
+    '<div class="wb-muted">✔ ' + escHtml(who(x.resolvedBy || "")) + (x.resolvedAt ? ' · ' + new Date(x.resolvedAt).toLocaleDateString("en-IN") : '') + (x.note ? ': ' + escHtml(x.note) : '') + '</div></div></div>').join("");
+  document.getElementById("pi-body").innerHTML = h;
+}
+async function piResolve(key) {
+  const note = prompt("What did you do? (optional, e.g. machine number added in Zoho)", "");
+  if (note === null) return;
+  showBusyOverlay();
+  try {
+    const d = await callApi("resolvePartsIssue", { key: key, note: note });
+    if (!d.success) { showToast(d.error || "Could not save."); showAlert(document.getElementById("alert-pi"), "error", d.error || "Could not save."); return; }
+    piPack = d; pcacheSave("pi_" + currentUser, d); renderPartsIssues(); showToast("✔ Resolved."); loadNotifications(true);
+  } catch (e) { showToast("No connection - try again."); }
+  finally { hideBusyOverlay(); }
+}
+
+async function pnAskPhotos(id) {
+  if (!confirm("Ask the workshop for proper photos (up to 5) of this part? They are kept with the part in Parts Check.")) return;
+  showBusyOverlay();
+  try {
+    const d = await callApi("askPartPhotos", { id: id });
+    if (!d.success) { showToast(d.error || "Could not save."); return; }
+    pnPack = d; renderPartsNeeded(); showToast("Asked - the workshop gets a notification."); loadNotifications(true);
+  } catch (e) { showToast("No connection."); }
+  finally { hideBusyOverlay(); }
+}
+// photos kept with a part (Parts Check folder)
+async function pnPartPhotos(part) {
+  const ov = document.createElement("div"); ov.className = "rw-photo-ov"; ov.onclick = () => ov.remove();
+  ov.innerHTML = '<div class="notif-empty" style="color:#fff">Loading photos...</div>'; ov.style.display = "flex"; ov.style.flexDirection = "column"; ov.style.overflow = "auto"; document.body.appendChild(ov);
+  try {
+    const r = await callApi("getPartPhotos", { part: part });
+    ov.innerHTML = r.success ? (r.photos.length ? r.photos.map(x => '<img src="' + x.dataUrl + '" style="max-width:100%;max-height:70vh;margin:6px 0">').join("") : '<div class="notif-empty" style="color:#fff">No photo yet.</div>')
+      : '<div class="notif-empty" style="color:#fff">' + escHtml(r.error || "Not found") + '</div>';
+  } catch (e) { ov.innerHTML = '<div class="notif-empty" style="color:#fff">No connection</div>'; }
+}
+// WORKSHOP: photo request card in Notifications
+let ppCtx = null;
+function ppTake(id) {
+  ppCtx = { id: id };
+  let inp = document.getElementById("pp-cam");
+  if (!inp) {
+    inp = document.createElement("input"); inp.type = "file"; inp.accept = "image/*"; inp.capture = "environment"; inp.id = "pp-cam"; inp.style.display = "none";
+    inp.onchange = () => ppChosen(inp); document.body.appendChild(inp);
+  }
+  inp.value = ""; inp.click();
+}
+async function ppChosen(inp) {
+  const f = inp.files && inp.files[0];
+  if (!f || !ppCtx) return;
+  showBusyOverlay();
+  try {
+    const b64 = await inspCompress(f);
+    const d = await callApi("uploadAskedPartPhoto", { id: ppCtx.id, base64: b64, clientId: wbNewId() });
+    if (!d.success) { showToast(d.error || "Photo not saved."); return; }
+    const el = document.getElementById("pp-n-" + ppCtx.id); if (el) el.textContent = d.count + "/" + d.max;
+    showToast("Photo " + d.count + " of " + d.max + " saved.");
+  } catch (e) { showToast("No connection - take the photo again."); }
+  finally { hideBusyOverlay(); }
+}
+async function ppSend(id) {
+  showBusyOverlay();
+  try {
+    const d = await callApi("sendAskedPartPhotos", { id: id });
+    if (!d.success) { showToast(d.error || "Could not send."); return; }
+    showToast("Sent to the Parts Room."); loadNotifications(true);
+  } catch (e) { showToast("No connection."); }
+  finally { hideBusyOverlay(); }
+}
+
 async function pnShowPhoto(fileId) {
   const ov = document.createElement("div"); ov.className = "rw-photo-ov"; ov.onclick = () => ov.remove();
   ov.innerHTML = '<div class="notif-empty" style="color:#fff">Loading photo...</div>'; ov.style.display = "flex"; document.body.appendChild(ov);
