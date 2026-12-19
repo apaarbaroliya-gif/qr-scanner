@@ -363,6 +363,8 @@
   .au-grid > div { flex: 1; background: var(--bg, #f6f7f9); border-radius: 8px; padding: 4px 6px; text-align: center; }
   .au-grid span { display: block; font-size: 10px; color: var(--muted, #666); }
   .au-grid b { font-size: 16px; }
+  .insp-mv { display: inline-flex; gap: 2px; margin: 0 6px; vertical-align: middle; }
+  .insp-mv button { border: 1px solid var(--border, #ccc); background: var(--card, #fff); border-radius: 6px; padding: 1px 7px; font-size: 11px; line-height: 18px; cursor: pointer; color: inherit; }
   .insp-adm { margin-top: 6px; font-size: 12px; background: var(--bg, #f6f7f9); border-radius: 8px; padding: 4px 8px; }
   .insp-adm summary { cursor: pointer; color: var(--muted, #666); }
   .insp-adm select { margin-top: 4px; font-size: 13px; }
@@ -5811,6 +5813,33 @@ function inspPhotoBtns(key, n, lock, rule) {
     (rule === "Yes" && !n ? ' · required' : '') + '</button>' +
     (n || !adm ? '' : '<button class="btn btn-outline wb-small" style="margin:0 !important;flex:0 0 auto;width:auto"' + lock + ' onclick="inspPhotoNA(' + k + ')">N/A</button>') + '</div>';
 }
+// ---- ADMIN: up / down - the order the inspection is filled in (stops, check groups, points) ----
+function inspMoveBtns(kind, key) {
+  if (!inspPack || !inspPack.isAdmin) return '';
+  const k = escAttr(JSON.stringify(key));
+  return '<span class="insp-mv" onclick="event.stopPropagation()"><button onclick="inspMove(\'' + kind + '\',' + k + ',\'up\')" title="Move up">▲</button>' +
+    '<button onclick="inspMove(\'' + kind + '\',' + k + ',\'down\')" title="Move down">▼</button></span>';
+}
+async function inspMove(kind, key, dir) {
+  const body = { kind: kind, dir: dir };
+  if (kind === "point") body.id = key; else if (kind === "group") body.group = key; else body.stop = key;
+  showBusyOverlay();
+  try {
+    const r = await callApi("inspOrder", body);
+    if (!r.success) { showToast(r.error || "Not saved."); return; }
+    if (r.message) showToast(r.message);
+    const data = await callApi("getInspectionPack", { force: true, knownPointsVersion: "" });
+    if (data.success) { inspPack = data; pcacheSave("insp_pack_" + currentUser, data); }
+    const c = inspGroupCtx;
+    if (c && document.getElementById("wb-sheet").classList.contains("show")) {
+      const L = inspLocal();
+      const allPts = inspPack.points.filter(p => p.group === c.group && inspApplies(p, L.drive, L.trans) && inspCfgOk(p, L.cfg));
+      c.pts = allPts.filter(p => p.list !== "Other"); c.otherPts = allPts.filter(p => p.list === "Other");
+      inspRenderGroup();
+    } else renderInspection();
+  } catch (e) { showToast("No connection - not saved."); }
+  finally { hideBusyOverlay(); }
+}
 // ---- ADMIN: fix the inspection list while filling (Issue Master, all machines) ----
 function inspAdminPointHtml(p) {
   if (!inspPack.isAdmin) return '';
@@ -5907,7 +5936,7 @@ async function renderInspection() {
     const needPhotos = L.findings.filter(f => f.group === g).filter(f => { const p = gp.filter(x => x.id === f.issueId)[0]; return p && inspPhotoNeeded(p) && photoCount("Problem", f.issueId) === 0 && photoCount("No photo", f.issueId) === 0; }).length;
     const cls = !a ? "" : a.result === "All OK" ? "green" : "red";
     const label = !a ? '○ Not checked' : a.result === "All OK" ? '✔ All OK' : a.result === "N/A" ? 'N/A' : '⚠ ' + a.problems + ' problem(s)';
-    return '<div class="insp-group ' + cls + '" onclick="inspOpenGroup(\'' + escHtml(g).replace(/'/g, "\\'") + '\')"><div><b>' + escHtml(g) + '</b><div class="wb-muted">' + gp.length + ' points' +
+    return '<div class="insp-group ' + cls + '" onclick="inspOpenGroup(\'' + escHtml(g).replace(/'/g, "\\'") + '\')"><div><b>' + escHtml(g) + '</b>' + (inRoute[g] ? inspMoveBtns("group", g) : '') + '<div class="wb-muted">' + gp.length + ' points' +
       (a && a.by && a.by !== currentUser ? ' · by ' + escHtml(a.by) : '') + (L.pending[g] ? ' · ⏳' : '') + '</div>' +
       (needPhotos ? '<div class="wb-cant">📷 ' + needPhotos + ' photo(s) needed</div>' : '') + '</div><div class="insp-glabel">' + label + '</div></div>';
   };
@@ -5916,7 +5945,7 @@ async function renderInspection() {
     const si = route.indexOf(s);
     const open = s.groups.filter(g => !L.groups[g]), done = s.groups.filter(g => L.groups[g]);
     h += '<div class="wb-section insp-stop"><span>' + escHtml(s.stop) + ' <span class="wb-muted">' + done.length + '/' + s.groups.length + '</span></span>' +
-      '</div>';
+      (s.stop !== "Other checks" ? inspMoveBtns("stop", s.stop) : '') + '</div>';
     open.forEach(g => { h += groupHtml(g); });
     done.forEach(g => { h += groupHtml(g); });
   });
@@ -6006,7 +6035,7 @@ async function inspRenderGroup(hiddenCfg) {
     const a = c.ans[p.id] || "", id = escAttr(JSON.stringify(p.id));
     const isNew = add && c.added && c.added[p.id];
     const locked = L.submitted && !isNew;
-    h += '<div class="insp-pt3' + (a ? ' ans-' + a : '') + '"><div class="insp-pt3-t">' + escHtml(p.problem) + ' <span class="wb-muted">' + escHtml(p.prio) + (p.value ? ' · ~Rs ' + p.value.toLocaleString("en-IN") : '') + '</span>' +
+    h += '<div class="insp-pt3' + (a ? ' ans-' + a : '') + '"><div class="insp-pt3-t">' + inspMoveBtns("point", p.id) + escHtml(p.problem) + ' <span class="wb-muted">' + escHtml(p.prio) + (p.value ? ' · ~Rs ' + p.value.toLocaleString("en-IN") : '') + '</span>' +
       (isNew ? ' <span class="im-tag">added</span>' : '') + '</div>';
     if (add && a !== "P") h += '<button class="btn btn-outline wb-small" style="margin-top:6px !important" onclick="inspAddProb(' + id + ')">⚠ Add as problem</button>';
     else if (add && isNew) h += '<button class="btn btn-outline wb-small" style="margin-top:6px !important" onclick="inspAddProb(' + id + ')">✖ Remove (not saved yet)</button>';
