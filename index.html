@@ -355,6 +355,11 @@
   .pd-box { background: var(--card, #fff); border-radius: 12px; padding: 16px; width: 100%; max-width: 340px; }
   .pd-box input[type=date] { width: 100%; margin-top: 10px; font-size: 16px; padding: 10px; }
   .pd-err { color: var(--danger, #c0392b); font-size: 13px; min-height: 16px; margin-top: 6px; }
+  .af-q { margin-top: 12px; font-size: 14px; }
+  .af-opts { display: flex; gap: 8px; margin-top: 6px; }
+  .af-opts button { flex: 1; margin: 0; }
+  .af-opts button.af-on { background: var(--primary, #f5b301); color: #000; border-color: var(--primary, #f5b301); }
+  .pd-box textarea { width: 100%; margin-top: 6px; font-size: 15px; padding: 8px; min-height: 70px; box-sizing: border-box; }
   .hist-row { display: flex; gap: 10px; padding: 7px 0; border-bottom: 1px solid var(--border, #eee); font-size: 13px; }
   .hist-t { flex: 0 0 74px; font-variant-numeric: tabular-nums; color: var(--muted, #666); font-size: 12px; }
   .pc-skip { display: flex; gap: 6px; margin-top: 6px; flex-wrap: wrap; }
@@ -6336,6 +6341,37 @@ function pickDate(title, opts) {
     setTimeout(() => { try { inp.showPicker && inp.showPicker(); } catch (e) { inp.focus(); } }, 50);
   });
 }
+// In-app form (no browser pop-ups - some phones block them). fields: [{ id, label, type: 'choice', options: [..] } | { id, label, type: 'text', min, placeholder }]
+// Resolves { id: value } or null (Cancel).
+function askForm(title, fields, okLabel) {
+  return new Promise(resolve => {
+    const w = document.createElement("div");
+    w.className = "pd-wrap";
+    const vals = {};
+    w.innerHTML = '<div class="pd-box"><b>' + escHtml(title) + '</b>' + fields.map(f => '<div class="af-q">' + escHtml(f.label) + '</div>' +
+      (f.type === "choice" ? '<div class="af-opts">' + f.options.map(o => '<button type="button" class="btn btn-outline" data-f="' + escAttr(f.id) + '" data-v="' + escAttr(o) + '">' + escHtml(o) + '</button>').join("") + '</div>'
+        : '<textarea id="af-' + escAttr(f.id) + '" maxlength="300" placeholder="' + escAttr(f.placeholder || "") + '"></textarea>')).join("") +
+      '<div class="pd-err" id="af-err"></div><div style="display:flex;gap:8px;margin-top:10px">' +
+      '<button class="btn btn-outline" style="margin:0" id="af-no">Cancel</button><button class="btn btn-primary" style="margin:0" id="af-ok">' + escHtml(okLabel || "OK") + '</button></div></div>';
+    document.body.appendChild(w);
+    w.querySelectorAll(".af-opts button").forEach(b => b.onclick = () => {
+      vals[b.dataset.f] = b.dataset.v;
+      w.querySelectorAll('.af-opts button[data-f="' + b.dataset.f + '"]').forEach(x => x.classList.toggle("af-on", x === b));
+    });
+    const done = v => { w.remove(); resolve(v); };
+    w.querySelector("#af-no").onclick = () => done(null);
+    w.querySelector("#af-ok").onclick = () => {
+      for (const f of fields) {
+        if (f.type === "choice") { if (!vals[f.id]) { w.querySelector("#af-err").textContent = "Answer: " + f.label; return; } }
+        else {
+          vals[f.id] = w.querySelector("#af-" + f.id).value.trim();
+          if ((f.min || 0) > vals[f.id].length) { w.querySelector("#af-err").textContent = "Write: " + f.label; return; }
+        }
+      }
+      done(vals);
+    };
+  });
+}
 // "2026-12-20" -> "20 Dec 2026" (other text is shown as it is)
 function fmtDay(v) {
   const m = /^(\d{4})-(\d{2})-(\d{2})/.exec(String(v || ""));
@@ -8006,7 +8042,7 @@ async function auPhotos(row) {
 // ============================================================
 // PARTS ISSUES - Parts Head resolves; Admin views (and closes deleted Zoho lines)
 // ============================================================
-let piPack = null, piShowDone = false;
+let piPack = null, piShowDone = false, piShowAnswered = false;
 async function openPartsIssues(force) {
   const al = document.getElementById("alert-pi");
   const c = pcacheLoad("pi_" + currentUser);
@@ -8026,7 +8062,9 @@ function renderPartsIssues() {
     let h = '<div class="card sr-card' + (x.sentBack || /^Still there|^Admin:/.test(x.recheckNote || "") ? ' pr-late' : '') + '"><div><b>' + escHtml(x.part) + '</b>' + (x.machine ? ' <span class="wb-muted">' + escHtml(x.machine) + '</span>' : '') + '</div>' +
       '<div style="white-space:pre-line;font-size:13px;margin-top:4px">' + escHtml(x.issue) + '</div>' +
       '<div class="wb-muted" style="font-size:11px">' + escHtml(x.source) + (x.by ? ' · ' + escHtml(who(x.by)) : '') + (x.at ? ' · ' + fmt(x.at) : '') + '</div>';
-    if (x.choice) h += '<div class="wb-muted" style="font-size:12px;margin-top:4px">Parts Head: <b>' + escHtml(x.choice) + '</b> · ' + escHtml(who(x.phBy || "")) + (x.phAt ? ' · ' + fmt(x.phAt) : '') + (x.note ? ' · ' + escHtml(x.note) : '') + '</div>';
+    if (x.choice) h += '<div style="font-size:13px;margin-top:6px;padding:6px 8px;border-radius:8px;background:rgba(127,127,127,.12)">Parts Head: <b>' + escHtml(x.choice) + '</b>' +
+      (x.entryCorrect ? ' · Zoho entry correct: <b>' + escHtml(x.entryCorrect) + '</b>' : '') + (x.note ? '<br>Reason: ' + escHtml(x.note) : '') +
+      '<div class="wb-muted" style="font-size:11px">' + escHtml(who(x.phBy || "")) + (x.phAt ? ' · ' + fmt(x.phAt) : '') + '</div></div>';
     if (x.status === "Check after 24 hours" && x.recheckAt) h += '<div class="wb-muted" style="font-size:12px">⏳ The app checks again ' + fmt(x.recheckAt) + (x.source === "Daily analysis" ? ' (with the next daily analysis)' : '') + '</div>';
     if (x.recheckNote) h += '<div style="font-size:12px;margin-top:2px"><b>' + escHtml(x.recheckNote) + '</b></div>';
     if (x.canChoose) h += '<div class="sr-row ap-row"><div><button class="btn btn-success" onclick="piChoose(' + escAttr(JSON.stringify(x.key)) + ',\'check24\')">✔ Fixed - check after 24 hours</button></div>' +
@@ -8039,10 +8077,12 @@ function renderPartsIssues() {
   if (p.isAdmin) groups.unshift(groups.splice(1, 1)[0]);
   let h = '<div class="wb-muted">Parts Head: fix the issue in Zoho, then press <b>Check after 24 hours</b> - the app looks again after 24 hours (still there = back to you, gone = to the Admin). Or press <b>Ignore</b> with the reason. The Admin closes it (Resolved) or sends it back (Re-Check).</div>';
   const notDone = p.issues.filter(x => x.status !== "Resolved");
-  if (!notDone.length) h += '<div class="notif-empty">✅ No open parts issue.</div>';
+  if (!notDone.filter(x => !p.isPH || x.status === "Open").length) h += '<div class="notif-empty">✅ No open parts issue.</div>';
+  const hidden = [];
   groups.forEach(g => {
     const list = notDone.filter(x => x.status === g[0]);
     if (!list.length) return;
+    if (p.isPH && g[0] !== "Open" && !piShowAnswered) { hidden.push(g[1].replace(/ - .*/, "") + ": " + list.length); return; }
     h += '<div class="wb-section">' + escHtml(g[1]) + ' (' + list.length + ')</div>';
     let src = "";
     list.sort((a, b) => (a.source < b.source ? -1 : a.source > b.source ? 1 : 0) || ((b.at || 0) - (a.at || 0))).forEach(x => {
@@ -8050,6 +8090,8 @@ function renderPartsIssues() {
       h += card(x);
     });
   });
+  if (hidden.length || (p.isPH && piShowAnswered)) h += '<div class="wb-muted" style="margin:8px 0">Answered by you - ' + (hidden.length ? escHtml(hidden.join(" · ")) + ' · ' : '') +
+    '<a href="#" onclick="piShowAnswered=!piShowAnswered;renderPartsIssues();return false">' + (piShowAnswered ? 'hide' : 'show') + '</a></div>';
   const done = p.issues.filter(x => x.status === "Resolved");
   h += '<a href="#" class="wb-muted" onclick="piShowDone=!piShowDone;openPartsIssues(true);return false">' + (piShowDone ? 'Hide resolved' : 'Show resolved') + '</a>';
   if (piShowDone && done.length) h += '<div class="wb-section">Resolved</div>' + done.slice(0, 60).map(x => '<div class="wb-inv"><div><b>' + escHtml(x.part) + '</b> <span class="wb-muted">' + escHtml(x.source) + '</span>' +
@@ -8065,17 +8107,19 @@ async function piSend(action, body, okMsg) {
   } catch (e) { showToast("No connection - try again."); }
   finally { hideBusyOverlay(); }
 }
-function piChoose(key, choice) {
-  const note = prompt(choice === "ignore" ? "Why can this be ignored? (the Admin sees this)" : "What did you fix in Zoho? (optional)", "");
-  if (note === null) return;
-  if (choice === "ignore" && note.trim().length < 3) { showToast("Write the reason."); return; }
-  piSend("partsIssueChoice", { key: key, choice: choice, note: note }, choice === "ignore" ? "Sent to the Admin." : "✔ The app checks again after 24 hours.");
+async function piChoose(key, choice) {
+  let f;
+  if (choice === "ignore") f = await askForm("Ignore this issue", [
+    { id: "correct", label: "Is the entry in Zoho correct?", type: "choice", options: ["Yes", "No"] },
+    { id: "note", label: "Reason (the Admin sees this)", type: "text", min: 3, placeholder: "Why can it be ignored?" }], "Send to the Admin");
+  else f = await askForm("Fixed in Zoho", [{ id: "note", label: "What did you fix? (optional)", type: "text", min: 0 }], "Check after 24 hours");
+  if (!f) return;
+  piSend("partsIssueChoice", { key: key, choice: choice, note: f.note, entryCorrect: f.correct || "" }, choice === "ignore" ? "Sent to the Admin." : "✔ The app checks again after 24 hours.");
 }
-function piDecide(key, ok) {
-  const note = prompt(ok ? "Note (optional)" : "What should the Parts Head check again?", "");
-  if (note === null) return;
-  if (!ok && note.trim().length < 3) { showToast("Write what to check."); return; }
-  piSend("decidePartsIssue", { key: key, decision: ok ? "resolved" : "recheck", note: note }, ok ? "✔ Resolved." : "↩ Sent back to the Parts Head.");
+async function piDecide(key, ok) {
+  const f = await askForm(ok ? "Resolved" : "Re-Check", [{ id: "note", label: ok ? "Note (optional)" : "What should the Parts Head check again?", type: "text", min: ok ? 0 : 3 }], ok ? "Resolved" : "Send back");
+  if (!f) return;
+  piSend("decidePartsIssue", { key: key, decision: ok ? "resolved" : "recheck", note: f.note }, ok ? "✔ Resolved." : "↩ Sent back to the Parts Head.");
 }
 
 async function pnAskPhotos(id) {
