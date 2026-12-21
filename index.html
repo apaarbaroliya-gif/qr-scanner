@@ -1136,7 +1136,7 @@ const MODULE_META = {
   "Jobs Done": { icon: "&#128736;", desc: "Close each problem when fixed, with an after photo" },
   "Parts Return": { icon: "&#128230;", desc: "Parts room: confirm parts returned or sent to another machine" },
   "Parts Needed": { icon: "&#128722;", desc: "Parts the approved jobs will need that are short in stock" },
-  "Audit": { icon: "&#128269;", desc: "Parts Head: count 50 items a day (20 by value + 30 by use) with photos" },
+  "Audit": { icon: "&#128269;", desc: "Parts Head: count 30 items a day (12 by value + 18 by use) with photos" },
   "Parts Issues": { icon: "&#9888;&#65039;", desc: "Parts Head: every parts problem in one list - fix it, then Resolved" },
   "Parts Check": { icon: "&#128203;", desc: "Parts team: verify 20 parts a day - every field + photos" },
   "Section Tasks": { icon: "&#9881;", desc: "Team leads: start, pause and end your section's jobs" }
@@ -1657,6 +1657,14 @@ function renderNotifications(items, builtAt) {
     if (it.action && it.action.kind === "bookingDate") {
       div.innerHTML = '<h4>' + escHtml(it.title || "") + '</h4>' + (it.detail ? '<p>' + escHtml(it.detail) + '</p>' : '') +
         '<button class="btn btn-primary" onclick="sbFillBookingDate(' + escAttr(JSON.stringify(it.action.machine)) + ',' + Number(it.action.soldAt || 0) + ')">📅 Pick the booking date</button>';
+      list.appendChild(div);
+      return;
+    }
+    if (it.action && it.action.kind === "megaDate") {
+      const a = it.action, args = escAttr(JSON.stringify(a));
+      div.innerHTML = '<h4>' + escHtml(it.title || "") + '</h4>' + (it.detail ? '<p>' + escHtml(it.detail) + '</p>' : '') +
+        '<div class="sr-row ap-row">' + (a.propose ? '<div><button class="btn btn-success" onclick="sbMegaDate(' + args + ',true)">\u2714 Approve ' + escHtml(fmtDay(a.propose)) + '</button></div>' : '') +
+        '<div><button class="btn btn-outline" onclick="sbMegaDate(' + args + ',false)">\uD83D\uDCC5 Edit date</button></div></div>';
       list.appendChild(div);
       return;
     }
@@ -5314,6 +5322,7 @@ function renderSalesBoard() {
   const v = sbLocalView();
   const body = document.getElementById("sb-body");
   if (!v) return;
+  let h = "";
   const ready = v.readyRfs || [];
   if (ready.length) {
     h += '<div class="wb-section">\u2714 Completed in the workshop - mark RFS (' + ready.length + ') \u00B7 TAT ' + (v.rfsTat || 3) + ' h</div>';
@@ -5325,13 +5334,14 @@ function renderSalesBoard() {
     });
   }
   const groups = [["RFS", "Ready for sale"], ["WP RFS", "WP RFS - back in the workshop (work post RFS)"], ["Booked", "Booked"], ["Sold", "Sold (last " + v.soldVisibleDays + " days)"]];
-  let h = "";
   const wpSet = {};
   ((v.counts && v.counts.wpList) || []).forEach(mn => { wpSet[mn] = 1; });
   v.machines.forEach(x => { if (x.salesStage === "RFS" && (x.stage === "Rework" || x.reworkCheck || wpSet[x.machineNumber])) x.salesStage = "WP RFS"; });
-  const nR = v.counts ? v.counts.rfs : v.machines.filter(x => x.salesStage === "RFS").length;
-  const nW = v.counts ? v.counts.wp : v.machines.filter(x => x.salesStage === "WP RFS").length;
-  const nB = v.counts ? v.counts.booked : v.machines.filter(x => x.salesStage === "Booked").length;
+  // 21 Dec 2026: the numbers count the same machines as the lists (the app is the source).
+  // IJ Mega Park differences go to the Sales Manager's notifications to approve.
+  const nR = v.machines.filter(x => x.salesStage === "RFS").length;
+  const nW = v.machines.filter(x => x.salesStage === "WP RFS").length;
+  const nB = v.machines.filter(x => x.salesStage === "Booked").length;
   h += '<div class="wb-month"><div><b>' + nR + '</b><span>RFS machines</span></div><div><b>' + nW + '</b><span>WP RFS (sent back to workshop)</span></div><div><b>' + nB + '</b><span>Booked machines</span></div>' +
     '<div><b>' + (nR + nW + nB) + '</b><span>Total RFS + WP RFS + Booked</span></div>' +
     (v.counts ? '<div><b>' + (v.counts.delivered || 0) + '</b><span>Delivered in ' + escHtml(v.counts.month || 'this month') + '<br>(Delivery Date)</span></div>' : '') + '</div>';
@@ -5448,6 +5458,23 @@ async function sbFillBookingDate(mn, soldAt) {
     const res = r && r.results && r.results[0];
     if (!r.success || (res && !res.ok)) { showToast((res && res.error) || r.error || "Not saved."); return; }
     showToast("Booking date saved - IJ Mega Park updated."); loadNotifications(true);
+  } catch (e) { showToast("No connection - try again."); }
+  finally { hideBusyOverlay(); }
+}
+// from the notification: IJ Mega Park booking / delivery date - approve it or pick another date (21 Dec 2026)
+async function sbMegaDate(a, approve) {
+  const what = a.field === "booking" ? "Booking" : "Delivery";
+  let d = a.propose;
+  if (!approve) {
+    d = await pickDate(a.machine + ": " + what.toLowerCase() + " date" + (a.sheet ? " (IJ Mega Park: " + fmtDay(a.sheet) + ")" : "") + (a.app ? " (app: " + fmtDay(a.app) + ")" : ""), { max: 0, value: a.propose || a.app || a.sheet || "" });
+    if (!d) return;
+  } else if (!confirm(a.machine + ": " + what + " date " + fmtDay(d) + "?\nThe app follows this date and it is fixed in IJ Mega Park.")) return;
+  showBusyOverlay();
+  try {
+    const r = await callApi("megaDate", { machine: a.machine, field: a.field, date: d });
+    if (!r.success) { showToast(r.error || "Not saved."); return; }
+    showToast("\u2714 Saved - app and IJ Mega Park updated."); loadNotifications(true);
+    sbBoard = null;
   } catch (e) { showToast("No connection - try again."); }
   finally { hideBusyOverlay(); }
 }
@@ -7994,35 +8021,61 @@ async function openPartsIssues(force) {
 }
 function renderPartsIssues() {
   const p = piPack;
-  const open = p.issues.filter(x => x.status === "Open"), done = p.issues.filter(x => x.status !== "Open");
-  const canAny = open.some(x => x.canResolve);
-  let h = '<div class="wb-muted">Parts Check data problems, Zoho lines that can\'t be matched or have no cost, and the daily analysis findings. Fix it in Zoho / the Master, then press Resolved.' +
-    (!canAny && open.length ? ' <b>View only</b> - the Parts Head resolves these.' : '') + '</div>';
-  if (!open.length) h += '<div class="notif-empty">✅ No open parts issue.</div>';
-  let src = "";
-  open.forEach(x => {
-    const s = x.forAdmin ? "For the Admin to verify" : x.source;
-    if (s !== src) { h += '<div class="wb-section">' + escHtml(s) + ' (' + open.filter(y => (y.forAdmin ? "For the Admin to verify" : y.source) === s).length + ')</div>'; src = s; }
-    h += '<div class="card sr-card' + (x.forAdmin ? ' pr-late' : '') + '"><div><b>' + escHtml(x.part) + '</b>' + (x.machine ? ' <span class="wb-muted">' + escHtml(x.machine) + '</span>' : '') + '</div>' +
+  const fmt = t => t ? new Date(t).toLocaleString("en-IN", { day: "numeric", month: "short", hour: "2-digit", minute: "2-digit" }) : "";
+  const card = x => {
+    let h = '<div class="card sr-card' + (x.sentBack || /^Still there|^Admin:/.test(x.recheckNote || "") ? ' pr-late' : '') + '"><div><b>' + escHtml(x.part) + '</b>' + (x.machine ? ' <span class="wb-muted">' + escHtml(x.machine) + '</span>' : '') + '</div>' +
       '<div style="white-space:pre-line;font-size:13px;margin-top:4px">' + escHtml(x.issue) + '</div>' +
-      '<div class="wb-muted" style="font-size:11px">' + escHtml(x.source) + (x.by ? ' · ' + escHtml(who(x.by)) : '') + (x.at ? ' · ' + new Date(x.at).toLocaleString("en-IN", { day: "numeric", month: "short", hour: "2-digit", minute: "2-digit" }) : '') + '</div>' +
-      (x.canResolve ? '<button class="btn btn-success" onclick="piResolve(' + escAttr(JSON.stringify(x.key)) + ')">✔ Resolved</button>' : '') + '</div>';
+      '<div class="wb-muted" style="font-size:11px">' + escHtml(x.source) + (x.by ? ' · ' + escHtml(who(x.by)) : '') + (x.at ? ' · ' + fmt(x.at) : '') + '</div>';
+    if (x.choice) h += '<div class="wb-muted" style="font-size:12px;margin-top:4px">Parts Head: <b>' + escHtml(x.choice) + '</b> · ' + escHtml(who(x.phBy || "")) + (x.phAt ? ' · ' + fmt(x.phAt) : '') + (x.note ? ' · ' + escHtml(x.note) : '') + '</div>';
+    if (x.status === "Check after 24 hours" && x.recheckAt) h += '<div class="wb-muted" style="font-size:12px">⏳ The app checks again ' + fmt(x.recheckAt) + (x.source === "Daily analysis" ? ' (with the next daily analysis)' : '') + '</div>';
+    if (x.recheckNote) h += '<div style="font-size:12px;margin-top:2px"><b>' + escHtml(x.recheckNote) + '</b></div>';
+    if (x.canChoose) h += '<div class="sr-row ap-row"><div><button class="btn btn-success" onclick="piChoose(' + escAttr(JSON.stringify(x.key)) + ',\'check24\')">✔ Fixed - check after 24 hours</button></div>' +
+      '<div><button class="btn btn-outline" onclick="piChoose(' + escAttr(JSON.stringify(x.key)) + ',\'ignore\')">Ignore</button></div></div>';
+    if (x.canDecide) h += '<div class="sr-row ap-row"><div><button class="btn btn-success" onclick="piDecide(' + escAttr(JSON.stringify(x.key)) + ',true)">✔ Resolved</button></div>' +
+      '<div><button class="btn btn-danger" onclick="piDecide(' + escAttr(JSON.stringify(x.key)) + ',false)">↩ Re-Check</button></div></div>';
+    return h + '</div>';
+  };
+  const groups = [["Open", "With the Parts Head"], ["Admin to confirm", "With the Admin - Resolved or Re-Check"], ["Check after 24 hours", "Waiting for the 24-hour re-check"]];
+  if (p.isAdmin) groups.unshift(groups.splice(1, 1)[0]);
+  let h = '<div class="wb-muted">Parts Head: fix the issue in Zoho, then press <b>Check after 24 hours</b> - the app looks again after 24 hours (still there = back to you, gone = to the Admin). Or press <b>Ignore</b> with the reason. The Admin closes it (Resolved) or sends it back (Re-Check).</div>';
+  const notDone = p.issues.filter(x => x.status !== "Resolved");
+  if (!notDone.length) h += '<div class="notif-empty">✅ No open parts issue.</div>';
+  groups.forEach(g => {
+    const list = notDone.filter(x => x.status === g[0]);
+    if (!list.length) return;
+    h += '<div class="wb-section">' + escHtml(g[1]) + ' (' + list.length + ')</div>';
+    let src = "";
+    list.sort((a, b) => (a.source < b.source ? -1 : a.source > b.source ? 1 : 0) || ((b.at || 0) - (a.at || 0))).forEach(x => {
+      if (x.source !== src) { h += '<div class="wb-muted" style="margin:6px 0 2px"><b>' + escHtml(x.source) + '</b></div>'; src = x.source; }
+      h += card(x);
+    });
   });
+  const done = p.issues.filter(x => x.status === "Resolved");
   h += '<a href="#" class="wb-muted" onclick="piShowDone=!piShowDone;openPartsIssues(true);return false">' + (piShowDone ? 'Hide resolved' : 'Show resolved') + '</a>';
   if (piShowDone && done.length) h += '<div class="wb-section">Resolved</div>' + done.slice(0, 60).map(x => '<div class="wb-inv"><div><b>' + escHtml(x.part) + '</b> <span class="wb-muted">' + escHtml(x.source) + '</span>' +
-    '<div class="wb-muted">✔ ' + escHtml(who(x.resolvedBy || "")) + (x.resolvedAt ? ' · ' + new Date(x.resolvedAt).toLocaleDateString("en-IN") : '') + (x.note ? ': ' + escHtml(x.note) : '') + '</div></div></div>').join("");
+    '<div class="wb-muted">✔ ' + escHtml(who(x.resolvedBy || "")) + (x.resolvedAt ? ' · ' + new Date(x.resolvedAt).toLocaleDateString("en-IN") : '') + (x.choice ? ' · ' + escHtml(x.choice) : '') + (x.note ? ': ' + escHtml(x.note) : '') + '</div></div></div>').join("");
   document.getElementById("pi-body").innerHTML = h;
 }
-async function piResolve(key) {
-  const note = prompt("What did you do? (optional, e.g. machine number added in Zoho)", "");
-  if (note === null) return;
+async function piSend(action, body, okMsg) {
   showBusyOverlay();
   try {
-    const d = await callApi("resolvePartsIssue", { key: key, note: note });
+    const d = await callApi(action, body);
     if (!d.success) { showToast(d.error || "Could not save."); showAlert(document.getElementById("alert-pi"), "error", d.error || "Could not save."); return; }
-    piPack = d; pcacheSave("pi_" + currentUser, d); renderPartsIssues(); showToast("✔ Resolved."); loadNotifications(true);
+    piPack = d; pcacheSave("pi_" + currentUser, d); renderPartsIssues(); showToast(okMsg); loadNotifications(true);
   } catch (e) { showToast("No connection - try again."); }
   finally { hideBusyOverlay(); }
+}
+function piChoose(key, choice) {
+  const note = prompt(choice === "ignore" ? "Why can this be ignored? (the Admin sees this)" : "What did you fix in Zoho? (optional)", "");
+  if (note === null) return;
+  if (choice === "ignore" && note.trim().length < 3) { showToast("Write the reason."); return; }
+  piSend("partsIssueChoice", { key: key, choice: choice, note: note }, choice === "ignore" ? "Sent to the Admin." : "✔ The app checks again after 24 hours.");
+}
+function piDecide(key, ok) {
+  const note = prompt(ok ? "Note (optional)" : "What should the Parts Head check again?", "");
+  if (note === null) return;
+  if (!ok && note.trim().length < 3) { showToast("Write what to check."); return; }
+  piSend("decidePartsIssue", { key: key, decision: ok ? "resolved" : "recheck", note: note }, ok ? "✔ Resolved." : "↩ Sent back to the Parts Head.");
 }
 
 async function pnAskPhotos(id) {
