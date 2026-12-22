@@ -1705,6 +1705,20 @@ function renderNotifications(items, builtAt) {
       list.appendChild(div);
       return;
     }
+    if (it.action && it.action.kind === "rwApprove") {
+      // 22 Dec 2026: the Sales Head approves rework right here (no Sales Board)
+      const a = it.action, k = escAttr(a.id);
+      const ps = rwPs({ problems: a.problems, request: a.request });
+      div.innerHTML = '<h4>' + escHtml(it.title || "") + '</h4>' + (it.detail ? '<p>' + escHtml(String(it.detail).split(" \u00B7 ").slice(0, 2).join(" \u00B7 ")) + '</p>' : '') +
+        '<div class="wb-muted" style="font-size:12px;margin:4px 0">Tick the problems to send to the Workshop:</div>' +
+        ps.map((p, i) => '<label class="rw-appr"><input type="checkbox" class="rwap-' + k + '" value="' + i + '" checked> <span><b>' + (i + 1) + '.</b> ' + escHtml(p.text) +
+          (p.fileId ? ' <a href="#" onclick="event.preventDefault();rwShowPhoto(' + escAttr(JSON.stringify(p.fileId)) + ')">\uD83D\uDCF7 photo</a>' : '') + '</span></label>').join("") +
+        '<input type="text" id="rwap-note-' + k + '" maxlength="300" placeholder="Note (needed if nothing is sent)" style="margin-top:6px">' +
+        '<div class="sr-row ap-row"><div><button class="btn btn-success" onclick="rwApDecide(' + escAttr(JSON.stringify(a)) + ',true)">\u2714 Send ticked to Workshop</button></div>' +
+        '<div><button class="btn btn-danger" onclick="rwApDecide(' + escAttr(JSON.stringify(a)) + ',false)">\u2716 Don\'t send any</button></div></div>';
+      list.appendChild(div);
+      return;
+    }
     if (it.action && it.action.kind === "yard") {
       div.innerHTML = '<h4>' + escHtml(it.title || "") + '</h4>' + (it.detail ? '<p>' + escHtml(it.detail) + '</p>' : '') +
         '<button class="btn btn-success" onclick="yardConfirm(' + escAttr(JSON.stringify(it.action.machine)) + ')">\u2714 Done - ' + (it.action.move === "Coming In" ? 'brought in' : 'taken') + '</button>';
@@ -1725,6 +1739,22 @@ function renderNotifications(items, builtAt) {
     if (it.module) div.onclick = () => openNotification(it);
     list.appendChild(div);
   });
+}
+async function rwApDecide(a, send) {
+  const keep = send ? [...document.querySelectorAll(".rwap-" + CSS.escape(a.id) + ":checked")].map(c => Number(c.value)) : [];
+  const nEl = document.getElementById("rwap-note-" + a.id), note = nEl ? nEl.value.trim() : "";
+  if (send && !keep.length) { showToast("Tick at least one problem, or tap Don't send any."); return; }
+  if (!send && note.length < 3) { showToast("Write why nothing is sent."); if (nEl) nEl.focus(); return; }
+  showBusyOverlay();
+  try {
+    const r = await callApi("syncMovement", { view: "sales", actions: [{ clientId: wbNewId(), type: "REWORK_APPROVE", machine: a.machine, reworkId: a.id, keep: keep, note: note }] });
+    const res = r && r.results && r.results[0];
+    if (!r.success || (res && !res.ok)) { showToast((res && res.error) || r.error || "Not saved."); return; }
+    if (r.board && r.board.success) sbSetBoard(r.board);
+    showToast(send ? "\u2714 Sent " + keep.length + " problem(s) to the Workshop." : "Rework not approved - Sales will see your note.");
+    loadNotifications(true);
+  } catch (e) { showToast("No connection - try again."); }
+  finally { hideBusyOverlay(); }
 }
 async function yardConfirm(mn) {
   showBusyOverlay();
@@ -5580,7 +5610,7 @@ function renderSalesBoard() {
         '<div class="wb-muted">' + (since ? g[0] + ' for ' + sbDays(since) : '') +
         (g[0] === "Booked" ? (x.doReceived ? ' · ✔ DO received' : ' · DO pending') + (!x.custRework && x.bookedAt ? ' · \u23F1 customer rework?' : '') + (x.deliveryStatus === "Sent for delivery" ? ' · 🚚 sent for delivery' : '') : '') +
         (x.deliveryAt && g[0] === "Booked" ? ' · 🚚 delivery ' + escHtml(new Date(x.deliveryAt).toLocaleString("en-IN", { day: "numeric", month: "short", hour: "2-digit", minute: "2-digit" })) + (x.deliveryStatus === "Approved" ? ' ✔' : ' (Sales Head to approve)') : '') + '</div>' +
-        (x.stage === "Rework" ? '<div class="wb-rw-tag">🔧 In rework</div>' : x.reworkCheck ? '<div class="wb-rw-tag">\u2714 Rework done - Sales Team to approve (Alerts) \u00B7 Sales Team to collect from the workshop</div>' : open.length ? '<div class="wb-rw-tag">🔧 ' + open.length + ' rework request(s)</div>' : '') +
+        (x.stage === "Rework" ? '<div class="wb-rw-tag">🔧 In rework</div>' : x.reworkCheck ? '<div class="wb-rw-tag">\u2714 Rework done - Sales Team to approve (Alerts) \u00B7 Sales Team to collect from the workshop</div>' : open.length ? '<div class="wb-rw-tag">🔧 ' + open.length + ' rework request(s) \u00B7 ' + [].concat(...open.map(rwPs)).filter(p => p.doneAt).length + '/' + [].concat(...open.map(rwPs)).length + ' done</div>' : '') +
         '</div><div class="wb-muted">&rsaquo;</div></div>';
     });
   });
@@ -5841,7 +5871,14 @@ function rwProblemsHtml(r) {
   let ps = [];
   try { ps = JSON.parse(r.problems || "[]"); } catch (e) {}
   if (!ps.length) return escHtml(r.request || "");
-  return '<div class="rw-probs">' + ps.map((p, i) => '<div>' + (i + 1) + '. ' + escHtml(p.text) + (p.fileId ? ' <a href="#" onclick="rwShowPhoto(\'' + escAttr(p.fileId) + '\');return false">\uD83D\uDCF7 photo</a>' : '') + '</div>').join("") + '</div>';
+  const fin = r.status === "Done";
+  // older requests closed in one go keep their done photos on the request
+  let dp = []; try { dp = JSON.parse(r.donePhotos || "[]"); } catch (e) {}
+  ps.forEach((p, i) => { const d = dp.filter(q => Number(q.i) === i && q.fileId)[0]; if (d && !p.doneFileId) p.doneFileId = d.fileId; if (fin && !p.doneAt) { p.doneAt = r.doneAt; p.doneBy = r.doneBy; } });
+  return '<div class="rw-probs">' + ps.map((p, i) => '<div>' + (p.doneAt || fin ? '\u2705 ' : (r.status === "Open" || r.status === "In Progress" ? '\u2B1C ' : '')) + (i + 1) + '. ' + escHtml(p.text) +
+    (p.fileId ? ' <a href="#" onclick="rwShowPhoto(\'' + escAttr(p.fileId) + '\');return false">\uD83D\uDCF7 photo</a>' : '') +
+    (p.doneAt ? '<br><span class="wb-muted" style="font-size:12px">done ' + escHtml(wbDue(p.doneAt)) + ' \u00B7 ' + escHtml(who(p.doneBy || "")) +
+      (p.doneFileId ? ' \u00B7 <a href="#" onclick="rwShowPhoto(\'' + escAttr(p.doneFileId) + '\');return false">\uD83D\uDCF7 done photo</a>' : '') + '</span>' : '') + '</div>').join("") + '</div>';
 }
 async function rwShowPhoto(fileId) {
   const ov = document.getElementById("rw-photo-ov") || (() => { const d = document.createElement("div"); d.id = "rw-photo-ov"; d.className = "rw-photo-ov"; d.onclick = () => d.style.display = "none"; document.body.appendChild(d); return d; })();
