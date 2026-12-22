@@ -365,6 +365,14 @@
   .pc-skip { display: flex; gap: 6px; margin-top: 6px; flex-wrap: wrap; }
   .pc-skip .btn { width: auto; margin: 0 !important; font-size: 12px; }
   .au-grid { display: flex; gap: 6px; margin-top: 6px; }
+  .cs-form label { display: block; font-size: 13px; margin-top: 8px; color: var(--muted, #666); }
+  .cs-form input, .cs-form select { width: 100%; margin: 2px 0 0; box-sizing: border-box; }
+  .cs-2 { display: flex; gap: 8px; } .cs-2 > div { flex: 1; min-width: 0; }
+  .oc-chip { display: inline-block; background: rgba(127,127,127,.15); border-radius: 12px; padding: 3px 8px; margin: 3px 4px 0 0; font-size: 12px; }
+  .oc-chip b { cursor: pointer; margin-left: 6px; }
+  .cs-ph { display: flex; gap: 6px; flex-wrap: wrap; margin-top: 6px; } .cs-ph div { position: relative; }
+  .cs-ph img { width: 84px; height: 84px; object-fit: cover; border-radius: 8px; }
+  .cs-ph button { position: absolute; top: 2px; right: 2px; padding: 0 6px; margin: 0; width: auto; }
   .au-grid > div { flex: 1; background: var(--bg, #f6f7f9); border-radius: 8px; padding: 4px 6px; text-align: center; }
   .au-grid span { display: block; font-size: 10px; color: var(--muted, #666); }
   .au-grid b { font-size: 16px; }
@@ -925,6 +933,24 @@
     <div id="au-body"></div>
   </div>
 
+  <div class="screen" id="screen-cs">
+    <div class="topbar" style="margin-right:48px">
+      <button class="btn-outline" onclick="goHome()">&larr; Back</button>
+      <span class="page-title" style="flex:1">Consumables</span>
+    </div>
+    <div class="alert" id="alert-cs" style="white-space:pre-line"></div>
+    <div id="cs-body"></div>
+  </div>
+
+  <div class="screen" id="screen-oc">
+    <div class="topbar" style="margin-right:48px">
+      <button class="btn-outline" onclick="goHome()">&larr; Back</button>
+      <span class="page-title" style="flex:1">Outside Check</span>
+    </div>
+    <div class="alert" id="alert-oc" style="white-space:pre-line"></div>
+    <div id="oc-body"></div>
+  </div>
+
   <div class="screen" id="screen-pi">
     <div class="topbar" style="margin-right:48px">
       <button class="btn-outline" onclick="goHome()">&larr; Back</button>
@@ -1141,6 +1167,8 @@ const MODULE_META = {
   "Jobs Done": { icon: "&#128736;", desc: "Close each problem when fixed, with an after photo" },
   "Parts Return": { icon: "&#128230;", desc: "Parts room: confirm parts returned or sent to another machine" },
   "Parts Needed": { icon: "&#128722;", desc: "Parts the approved jobs will need that are short in stock" },
+  "Consumables": { icon: "&#129533;", desc: "Parts Executive: add 10 consumables a day that are not in Zoho, with photos" },
+  "Outside Check": { icon: "&#127959;&#65039;", desc: "Parts Executive: count the big items kept outside every day, with photos" },
   "Audit": { icon: "&#128269;", desc: "Parts Head: count 30 items a day (12 by value + 18 by use) with photos" },
   "Parts Issues": { icon: "&#9888;&#65039;", desc: "Parts Head: every parts problem in one list - fix it, then Resolved" },
   "Parts Check": { icon: "&#128203;", desc: "Parts team: verify 20 parts a day - every field + photos" },
@@ -1332,6 +1360,8 @@ const SCREEN_REFRESH_FUNCTIONS = {
   "screen-pr": () => openPartsReturn(),
   "screen-pn": () => openPartsNeeded(true),
   "screen-pi": () => openPartsIssues(true),
+  "screen-cs": () => openConsumables(true),
+  "screen-oc": () => openOutside(true),
   "screen-au": () => openAudit(true),
   "screen-st": () => openSectionTasks(),
   "screen-pc": () => openPartsCheck(),
@@ -1758,6 +1788,14 @@ async function openModule(mod) {
   } else if (mod === "Machine Movement Overview") {
     showScreen("screen-movement-overview");
     await loadMonthlyMovementData();
+  } else if (mod === "Consumables") {
+    hideAlert(document.getElementById("alert-cs"));
+    showScreen("screen-cs");
+    await openConsumables(false);
+  } else if (mod === "Outside Check") {
+    hideAlert(document.getElementById("alert-oc"));
+    showScreen("screen-oc");
+    await openOutside(false);
   } else if (mod === "Audit") {
     hideAlert(document.getElementById("alert-au"));
     showScreen("screen-au");
@@ -8035,6 +8073,320 @@ async function auPhotos(row) {
   ov.innerHTML = '<div class="notif-empty" style="color:#fff">Loading photos...</div>'; ov.style.display = "flex"; ov.style.flexDirection = "column"; ov.style.overflow = "auto"; document.body.appendChild(ov);
   try {
     const r = await callApi("auditPhotos", { row: row });
+    ov.innerHTML = r.success && r.photos.length ? r.photos.map(x => '<img src="' + x.dataUrl + '" style="max-width:100%;max-height:70vh;margin:6px 0">').join("") : '<div class="notif-empty" style="color:#fff">' + escHtml(r.error || "No photo") + '</div>';
+  } catch (e) { ov.innerHTML = '<div class="notif-empty" style="color:#fff">No connection</div>'; }
+}
+
+
+// ============================================================
+// CONSUMABLES (22 Dec 2026) - items not in Zoho, 10 a day, max 3 photos
+// ============================================================
+let csPack = null, csTab = "today", csEdit = null, csQ = "", csPhotoFor = null;
+async function openConsumables(force) {
+  const al = document.getElementById("alert-cs");
+  const c = pcacheLoad("cs_" + currentUser);
+  if (c && c.v && !force) { csPack = c.v; renderConsumables(); }
+  else if (!csPack) document.getElementById("cs-body").innerHTML = '<div class="notif-empty">Loading...</div>';
+  try {
+    const d = await callApi("getConsumables", {});
+    if (!d.success) { showAlert(al, "error", d.error || "Could not load."); return; }
+    csPack = d; pcacheSave("cs_" + currentUser, d); hideAlert(al); renderConsumables();
+  } catch (e) { if (!csPack) showAlert(al, "error", "No connection."); }
+}
+function csCard(x) {
+  const p = csPack;
+  return '<div class="card sr-card' + (x.low ? ' pr-late' : '') + '"><div><b>' + escHtml(x.name) + '</b> <span class="wb-muted">' + escHtml([x.category, x.brand].filter(String).join(" · ")) + '</span></div>' +
+    '<div class="au-grid"><div><span>Now</span><b class="' + (x.low ? 'wb-cant' : '') + '">' + escHtml(String(x.curQty)) + ' ' + escHtml(x.unit) + '</b></div><div><span>Last buy</span><b>Rs ' + escHtml(x.price || "-") + '</b></div><div><span>Bought</span><b>' + escHtml(String(x.buyQty || "-")) + '</b></div></div>' +
+    '<div class="wb-muted" style="font-size:12px">' + escHtml([x.location, x.rack && "rack " + x.rack, x.bin && "bin " + x.bin].filter(Boolean).join(" · ")) +
+    (x.buyDate ? ' · bought ' + escHtml(fmtDay(x.buyDate)) : '') + (x.vendor1 ? ' · ' + escHtml(x.vendor1) + (x.vendor2 ? ' / ' + escHtml(x.vendor2) : '') : '') +
+    (x.minQty !== "" ? ' · min ' + escHtml(String(x.minQty)) : '') + (x.reorder !== "" ? ' · reorder ' + escHtml(String(x.reorder)) : '') + (x.gst ? ' · GST ' + escHtml(x.gst) : '') + (x.hsn ? ' · HSN ' + escHtml(x.hsn) : '') + '</div>' +
+    '<div class="wb-muted" style="font-size:11px">' + escHtml(who(x.by)) + (x.added ? ' · added ' + escHtml(fmtDay(x.added)) : '') + '</div>' +
+    (p.canAdd ? '<div style="display:flex;gap:6px;margin-top:6px"><button class="btn btn-outline wb-small" style="margin:0 !important;width:auto' + (x.photos ? '' : ';border-color:var(--danger,#c0392b)') + '" onclick="csPhotos(' + escAttr(JSON.stringify(x.name)) + ')">📷 ' + x.photos + '/' + p.maxPhotos + '</button>' +
+      '<button class="btn btn-outline wb-small" style="margin:0 !important;width:auto" onclick="csQty(' + escAttr(JSON.stringify(x.name)) + ')">Update qty</button>' +
+      '<button class="btn btn-outline wb-small" style="margin:0 !important;width:auto" onclick="csOpenForm(' + escAttr(JSON.stringify(x.name)) + ')">Edit</button></div>'
+      : '<a href="#" onclick="event.preventDefault();csPhotos(' + escAttr(JSON.stringify(x.name)) + ')">📷 ' + x.photos + ' photo(s)</a>') + '</div>';
+}
+function renderConsumables() {
+  const p = csPack;
+  if (csEdit) { renderCsForm(); return; }
+  const todays = p.items.filter(x => x.added === p.today), low = p.items.filter(x => x.low);
+  let h = '<div class="wb-muted">' + (p.workday ? 'Add consumables that are <b>not in Zoho</b> - ' + p.perDay + ' a day, each with 1-' + p.maxPhotos + ' photos.' : 'Sunday / holiday - no target today.') + '</div>';
+  h += '<div class="est-totals"><div><span>Added today</span><b class="' + (p.workday && todays.length < p.perDay ? 'wb-cant' : 'im-ok') + '">' + todays.length + ' / ' + p.perDay + '</b></div>' +
+    '<div><span>No photo</span><b class="' + (p.todayNoPhoto ? 'wb-cant' : '') + '">' + p.todayNoPhoto + '</b></div><div><span>Low stock</span><b class="' + (low.length ? 'wb-cant' : '') + '">' + low.length + '</b></div></div>';
+  if (p.canAdd) h += '<button class="btn btn-primary" onclick="csOpenForm(null)">+ Add consumable</button>';
+  h += '<div class="wb-seg" style="margin:8px 0">' + [["today", "Today (" + todays.length + ")"], ["all", "All (" + p.items.length + ")"], ["low", "Low stock (" + low.length + ")"]]
+    .map(t => '<button class="' + (csTab === t[0] ? "on" : "") + '" onclick="csTab=\'' + t[0] + '\';renderConsumables()">' + t[1] + '</button>').join("") + '</div>';
+  let list = csTab === "today" ? todays : csTab === "low" ? low : p.items;
+  if (csTab === "all") {
+    h += '<input type="search" id="cs-q" placeholder="Search name, category, location..." value="' + escAttr(csQ) + '" oninput="csQ=this.value;csRenderList()">';
+  }
+  h += '<div id="cs-list"></div>';
+  document.getElementById("cs-body").innerHTML = h;
+  csRenderList();
+}
+function csRenderList() {
+  const p = csPack;
+  let list = csTab === "today" ? p.items.filter(x => x.added === p.today) : csTab === "low" ? p.items.filter(x => x.low) : p.items;
+  if (csTab === "all" && csQ.trim()) { const w = csQ.trim().toUpperCase().split(/\s+/); list = list.filter(x => { const t = [x.name, x.category, x.brand, x.location, x.rack, x.bin].join(" ").toUpperCase(); return w.every(k => t.includes(k)); }); }
+  document.getElementById("cs-list").innerHTML = list.length ? list.slice(0, 150).map(csCard).join("") : '<div class="notif-empty">' + (csTab === "today" ? "Nothing added today yet." : "Nothing here.") + '</div>';
+}
+function csOpenForm(name) {
+  const x = name ? csPack.items.find(i => i.name === name) : null;
+  csEdit = { original: x ? x.name : "", v: x ? Object.assign({}, x) : { buyDate: csPack.today } };
+  renderCsForm(); window.scrollTo(0, 0);
+}
+function renderCsForm() {
+  const p = csPack, v = csEdit.v;
+  const dl = (id, arr) => '<datalist id="' + id + '">' + (arr || []).map(o => '<option value="' + escAttr(o) + '">').join("") + '</datalist>';
+  let h = '<div class="card cs-form"><b>' + (csEdit.original ? 'Edit ' + escHtml(csEdit.original) : 'New consumable (not in Zoho)') + '</b>';
+  const field = f => {
+    const val = v[f.key] === undefined || v[f.key] === null ? "" : String(v[f.key]);
+    const lab = '<label>' + escHtml(f.label) + (f.req ? ' *' : '') + '</label>';
+    if (f.type === "list") return lab + '<select id="csf-' + f.key + '"><option value="">-</option>' + (p.lists[f.key] || []).map(o => '<option' + (o === val ? ' selected' : '') + '>' + escHtml(o) + '</option>').join("") + (val && !(p.lists[f.key] || []).includes(val) ? '<option selected>' + escHtml(val) + '</option>' : '') + '</select>';
+    if (f.type === "num") return lab + '<input type="number" inputmode="decimal" min="0" step="any" id="csf-' + f.key + '" value="' + escAttr(val) + '">';
+    if (f.type === "date") return lab + '<input type="date" id="csf-' + f.key + '" max="' + p.today + '" value="' + escAttr(val) + '">';
+    return lab + '<input type="text" id="csf-' + f.key + '" value="' + escAttr(val) + '"' + (p.suggest[f.key] ? ' list="csl-' + f.key + '"' : '') + (f.key === "name" ? ' style="text-transform:uppercase"' : '') + '>';
+  };
+  const F = {}; p.fields.forEach(f => F[f.key] = f);
+  const pair = (a, b) => '<div class="cs-2"><div>' + field(F[a]) + '</div><div>' + field(F[b]) + '</div></div>';
+  h += field(F.name) + pair("category", "brand") + pair("unit", "pack") + field(F.location) + pair("rack", "bin") + pair("vendor1", "vendor2") +
+    pair("price", "buyQty") + pair("buyDate", "curQty") + pair("minQty", "reorder") + pair("hsn", "gst");
+  h += dl("csl-category", p.suggest.category) + dl("csl-brand", p.suggest.brand);
+  h += '<div class="wb-muted" style="font-size:12px;margin-top:6px">After saving, add 1-' + p.maxPhotos + ' photos.</div>' +
+    '<div style="display:flex;gap:8px;margin-top:10px"><button class="btn btn-outline" style="margin:0" onclick="csEdit=null;renderConsumables()">Cancel</button>' +
+    '<button class="btn btn-primary" style="margin:0" onclick="csSave()">Save</button></div></div>';
+  document.getElementById("cs-body").innerHTML = h;
+}
+async function csSave() {
+  const p = csPack, item = {};
+  for (const f of p.fields) {
+    const el = document.getElementById("csf-" + f.key); item[f.key] = el ? el.value.trim() : "";
+    if (f.req && !item[f.key]) { showToast("Fill in: " + f.label); el && el.focus(); return; }
+  }
+  item.name = item.name.toUpperCase().replace(/\s+/g, " ");
+  if (!csEdit.original && p.allNames.some(n => n.toUpperCase() === item.name)) { showToast('"' + item.name + '" is already in the Parts Master.'); return; }
+  showBusyOverlay();
+  try {
+    const d = await callApi("saveConsumable", { item: item, original: csEdit.original });
+    if (!d.success) { showToast(d.error || "Not saved."); return; }
+    const isNew = !csEdit.original;
+    csPack = d; pcacheSave("cs_" + currentUser, d); csEdit = null; csTab = "today"; renderConsumables(); loadNotifications(true);
+    showToast("✔ Saved." + (isNew ? " Now add the photos." : ""));
+    if (isNew) csPhotos(d.saved);
+  } catch (e) { showToast("No connection - not saved."); }
+  finally { hideBusyOverlay(); }
+}
+async function csQty(name) {
+  const x = csPack.items.find(i => i.name === name);
+  const f = await askForm(name, [{ id: "q", label: "Current quantity" + (x && x.unit ? " (" + x.unit + ")" : "") + " - now " + (x ? x.curQty : ""), type: "text", min: 1 }], "Save");
+  if (!f) return;
+  if (isNaN(Number(f.q)) || Number(f.q) < 0) { showToast("Type a number."); return; }
+  showBusyOverlay();
+  try {
+    const d = await callApi("updateConsumableQty", { name: name, qty: Number(f.q) });
+    if (!d.success) { showToast(d.error || "Not saved."); return; }
+    csPack = d; pcacheSave("cs_" + currentUser, d); renderConsumables(); showToast("✔ Quantity saved.");
+  } catch (e) { showToast("No connection."); }
+  finally { hideBusyOverlay(); }
+}
+// photo manager (shared by Consumables): take / view / remove, max 3
+async function csPhotos(name) {
+  csPhotoFor = name;
+  let ov = document.getElementById("cs-ph-ov");
+  if (!ov) { ov = document.createElement("div"); ov.id = "cs-ph-ov"; ov.className = "pd-wrap"; document.body.appendChild(ov); }
+  ov.innerHTML = '<div class="pd-box"><b>' + escHtml(name) + '</b><div class="notif-empty">Loading photos...</div></div>';
+  try { const r = await callApi("getConsumablePhotos", { part: name }); csPhotoRender(r); }
+  catch (e) { ov.querySelector(".notif-empty").textContent = "No connection."; }
+}
+function csPhotoRender(r) {
+  const ov = document.getElementById("cs-ph-ov"); if (!ov) return;
+  const p = csPack, ph = (r && r.photos) || [];
+  ov.innerHTML = '<div class="pd-box"><b>' + escHtml(csPhotoFor) + '</b> <span class="wb-muted">' + ph.length + '/' + p.maxPhotos + ' photos</span>' +
+    '<div class="cs-ph">' + ph.map(x => '<div><img src="' + x.dataUrl + '">' + (p.canAdd ? '<button class="btn btn-danger wb-small" onclick="csPhotoDel(' + escAttr(JSON.stringify(x.id)) + ')">✕</button>' : '') + '</div>').join("") + '</div>' +
+    (r && !r.success ? '<div class="pd-err">' + escHtml(r.error || "") + '</div>' : '') +
+    '<div style="display:flex;gap:8px;margin-top:10px"><button class="btn btn-outline" style="margin:0" onclick="document.getElementById(\'cs-ph-ov\').remove();openConsumables(true)">Done</button>' +
+    (p.canAdd && ph.length < p.maxPhotos ? '<button class="btn btn-primary" style="margin:0" onclick="csTakePhoto()">📷 Take photo</button>' : '') + '</div></div>';
+}
+function csTakePhoto() {
+  let inp = document.getElementById("cs-cam");
+  if (!inp) { inp = document.createElement("input"); inp.type = "file"; inp.accept = "image/*"; inp.capture = "environment"; inp.id = "cs-cam"; inp.style.display = "none"; inp.onchange = () => csPhotoChosen(inp); document.body.appendChild(inp); }
+  inp.value = ""; inp.click();
+}
+async function csPhotoChosen(inp) {
+  const f = inp.files && inp.files[0]; if (!f || !csPhotoFor) return;
+  showBusyOverlay();
+  try {
+    const b64 = await inspCompress(f);
+    const r = await callApi("uploadConsumablePhoto", { part: csPhotoFor, base64: b64, clientId: wbNewId() });
+    if (!r.success) showToast(r.error || "Photo not saved.");
+    csPhotoRender(r.success ? r : Object.assign({ photos: [] }, r));
+    if (r.success) { const x = csPack.items.find(i => i.name === csPhotoFor); if (x) x.photos = r.photos.length; showToast("Photo saved."); }
+  } catch (e) { showToast("No connection - take the photo again."); }
+  finally { hideBusyOverlay(); }
+}
+async function csPhotoDel(id) {
+  if (!confirm("Remove this photo?")) return;
+  showBusyOverlay();
+  try { const r = await callApi("deleteConsumablePhoto", { part: csPhotoFor, fileId: id }); if (!r.success) showToast(r.error || "Not removed."); else csPhotoRender(r); }
+  catch (e) { showToast("No connection."); } finally { hideBusyOverlay(); }
+}
+
+// ============================================================
+// OUTSIDE CHECK (22 Dec 2026) - big items outside the store, counted every day
+// ============================================================
+let ocPack = null, ocTab = "todo", ocPhotoId = null, ocChk = null;
+async function openOutside(force) {
+  const al = document.getElementById("alert-oc");
+  const c = pcacheLoad("oc_" + currentUser);
+  if (c && c.v && !force) { ocPack = c.v; renderOutside(); }
+  else if (!ocPack) document.getElementById("oc-body").innerHTML = '<div class="notif-empty">Loading...</div>';
+  try {
+    const d = await callApi("getOutsideCheck", {});
+    if (!d.success) { showAlert(al, "error", d.error || "Could not load."); return; }
+    ocPack = d; pcacheSave("oc_" + currentUser, d); hideAlert(al); renderOutside();
+  } catch (e) { if (!ocPack) showAlert(al, "error", "No connection."); }
+}
+function ocInfo(x) {
+  return '<div class="au-grid"><div><span>Zoho</span><b>' + (x.zohoQty === null ? '-' : x.zohoQty) + '</b></div>' +
+    '<div><span>Last count</span><b>' + (x.last ? x.last.qty : '-') + '</b></div>' +
+    '<div><span>Photos today</span><b>' + (x.today ? x.today.photos : 0) + '/' + ocPack.maxPhotos + '</b></div></div>' +
+    (x.last ? '<div class="wb-muted" style="font-size:11px">last counted ' + escHtml(fmtDay(x.last.date)) + '</div>' : '') +
+    (x.status !== "Checked" ? '<div class="wb-muted" style="font-size:11px">⏳ Parts Head to check the name and match Zoho</div>' : '<div class="wb-muted" style="font-size:11px">Zoho: ' + escHtml(x.zohoItems.join(" + ")) + '</div>');
+}
+function renderOutside() {
+  const p = ocPack;
+  const todo = p.items.filter(x => !(x.today && x.today.status === "Done")), done = p.items.filter(x => x.today && x.today.status === "Done");
+  const chk = p.items.filter(x => x.status !== "Checked");
+  let h = '<div class="wb-muted">' + (p.workday ? 'Count every outside item today: 1-' + p.maxPhotos + ' photos, then the quantity.' : 'Sunday / holiday - no count today.') + '</div>';
+  h += '<div class="est-totals"><div><span>To count</span><b class="' + (p.workday && todo.length ? 'wb-cant' : '') + '">' + (p.workday ? todo.length : 0) + '</b></div><div><span>Counted</span><b>' + done.length + '</b></div>' +
+    '<div><span>To check (PH)</span><b class="' + (chk.length ? 'wb-cant' : '') + '">' + chk.length + '</b></div></div>';
+  const tabs = [["todo", "To count (" + (p.workday ? todo.length : 0) + ")"], ["done", "Counted (" + done.length + ")"]];
+  if (p.canCheck) tabs.push(["check", "To check (" + chk.length + ")"]);
+  tabs.push(["all", "All items (" + p.items.length + ")"]);
+  h += '<div class="wb-seg" style="margin:8px 0">' + tabs.map(t => '<button class="' + (ocTab === t[0] ? "on" : "") + '" onclick="ocTab=\'' + t[0] + '\';renderOutside()">' + t[1] + '</button>').join("") + '</div>';
+  if (ocTab === "todo") {
+    if (p.canFill) h += '<button class="btn btn-outline" onclick="ocAdd()">+ New outside item</button>';
+    if (!p.workday) h += '<div class="notif-empty">No count today.</div>';
+    else if (!todo.length) h += '<div class="notif-empty">✅ Everything counted today.</div>';
+    else todo.forEach(x => {
+      const ph = x.today ? x.today.photos : 0;
+      h += '<div class="card sr-card' + (x.status !== "Checked" ? ' pr-late' : '') + '"><div><b>' + escHtml(x.name) + '</b> <span class="wb-muted">' + escHtml(x.location) + '</span></div>' + ocInfo(x);
+      if (p.canFill) h += '<div style="display:flex;gap:6px;align-items:center;margin-top:8px"><button class="btn btn-outline wb-small" style="margin:0 !important;width:auto" onclick="ocTakePhoto(' + escAttr(JSON.stringify(x.id)) + ')">📷 ' + ph + '/' + p.maxPhotos + '</button>' +
+        '<input type="number" inputmode="decimal" min="0" id="ocq-' + escAttr(x.id) + '" placeholder="Qty counted" style="margin:0;flex:1">' +
+        '<button class="btn btn-success wb-small" style="margin:0 !important;width:auto"' + (ph ? '' : ' disabled') + ' onclick="ocSave(' + escAttr(JSON.stringify(x.id)) + ')">Save</button></div>' +
+        (ph ? '' : '<div class="wb-muted" style="font-size:11px">Take at least 1 photo, then the quantity.</div>');
+      h += '</div>';
+    });
+  } else if (ocTab === "done") {
+    if (!done.length) h += '<div class="notif-empty">Nothing counted today yet.</div>';
+    done.forEach(x => {
+      const d = x.today.diff;
+      h += '<div class="card sr-card' + (d ? ' pr-late' : '') + '"><div><b>' + escHtml(x.name) + '</b></div><div class="au-grid"><div><span>Counted</span><b>' + x.today.qty + '</b></div><div><span>Zoho</span><b>' + (x.zohoQty === null ? '-' : x.zohoQty) + '</b></div>' +
+        '<div><span>Difference</span><b class="' + (d ? 'wb-cant' : 'im-ok') + '">' + (d === null || d === undefined ? '-' : (d > 0 ? '+' : '') + d) + '</b></div></div>' +
+        '<div class="wb-muted" style="font-size:11px">' + escHtml(who(x.today.by)) + ' · ' + auFmt(x.today.at) + (d ? ' · sent to Parts Issues' : '') + '</div>' +
+        '<a href="#" onclick="event.preventDefault();ocPhotos(' + escAttr(JSON.stringify(x.id)) + ')">📷 ' + x.today.photos + ' photo(s)</a></div>';
+    });
+  } else if (ocTab === "check") {
+    if (!chk.length) h += '<div class="notif-empty">✅ No new item to check.</div>';
+    chk.forEach(x => { h += ocCheckCard(x); });
+  } else {
+    h += p.items.map(x => '<div class="wb-inv"><div><b>' + escHtml(x.name) + '</b> <span class="wb-muted">' + escHtml(x.location) + '</span><div class="wb-muted">' + (x.status === "Checked" ? 'Zoho: ' + escHtml(x.zohoItems.join(" + ")) + ' (' + x.zohoQty + ')' : '⏳ waiting Parts Head') +
+      (x.last ? ' · last count ' + x.last.qty + ' on ' + escHtml(fmtDay(x.last.date)) : '') + '</div>' + (p.canCheck ? '<a href="#" onclick="event.preventDefault();ocTab=\'check\';ocChk=' + escAttr(JSON.stringify(x.id)) + ';renderOutside()">Edit name / Zoho items</a>' : '') + '</div></div>').join("") || '<div class="notif-empty">No outside item yet.</div>';
+    if (ocChk) { const x = p.items.find(i => i.id === ocChk); if (x && x.status === "Checked") { h += '<div class="wb-section">Edit</div>' + ocCheckCard(x); } }
+  }
+  document.getElementById("oc-body").innerHTML = h;
+}
+const ocPicked = {};
+function ocCheckCard(x) {
+  if (!ocPicked[x.id]) ocPicked[x.id] = x.zohoItems.slice();
+  const sel = ocPicked[x.id];
+  return '<div class="card sr-card cs-form"><div class="wb-muted" style="font-size:12px">Added by ' + escHtml(who(x.createdBy)) + (x.createdAt ? ' · ' + auFmt(x.createdAt) : '') + (x.location ? ' · ' + escHtml(x.location) : '') + '</div>' +
+    '<label>Common name</label><input type="text" id="ocn-' + escAttr(x.id) + '" value="' + escAttr(x.name) + '" style="text-transform:uppercase">' +
+    '<label>Zoho item(s) - one or more</label><div id="ocsel-' + escAttr(x.id) + '">' + sel.map((n, i) => '<span class="oc-chip">' + escHtml(n) + '<b onclick="ocUnpick(' + escAttr(JSON.stringify(x.id)) + ',' + i + ')">✕</b></span>').join("") + (sel.length ? '' : '<span class="wb-muted">none yet</span>') + '</div>' +
+    '<div style="display:flex;gap:6px;margin-top:6px"><input type="search" id="ocs-' + escAttr(x.id) + '" placeholder="Search Zoho item..." style="margin:0;flex:1" onkeydown="if(event.key===\'Enter\')ocSearch(' + escAttr(JSON.stringify(x.id)) + ')">' +
+    '<button class="btn btn-outline wb-small" style="margin:0 !important;width:auto" onclick="ocSearch(' + escAttr(JSON.stringify(x.id)) + ')">Search</button></div><div id="ocr-' + escAttr(x.id) + '"></div>' +
+    '<div style="display:flex;gap:8px;margin-top:10px"><button class="btn btn-outline" style="margin:0" onclick="ocRemoveItem(' + escAttr(JSON.stringify(x.id)) + ')">Remove item</button>' +
+    '<button class="btn btn-success" style="margin:0" onclick="ocCheckSave(' + escAttr(JSON.stringify(x.id)) + ')">✔ Checked</button></div></div>';
+}
+async function ocSearch(id) {
+  const q = document.getElementById("ocs-" + id).value.trim(); if (q.length < 2) { showToast("Type at least 2 letters."); return; }
+  const box = document.getElementById("ocr-" + id); box.innerHTML = '<div class="wb-muted">Searching...</div>';
+  try {
+    const r = await callApi("ocZohoSearch", { q: q });
+    if (!r.success) { box.innerHTML = '<div class="pd-err">' + escHtml(r.error || "") + '</div>'; return; }
+    box.innerHTML = r.items.length ? r.items.map(z => '<div class="wb-inv" style="cursor:pointer" onclick="ocPick(' + escAttr(JSON.stringify(id)) + ',' + escAttr(JSON.stringify(z.name)) + ')"><div>' + escHtml(z.name) + ' <span class="wb-muted">stock ' + z.soh + '</span></div><b>+</b></div>').join("") : '<div class="wb-muted">No Zoho item found.</div>';
+  } catch (e) { box.innerHTML = '<div class="pd-err">No connection.</div>'; }
+}
+function ocKeep(id) { const n = document.getElementById("ocn-" + id); return n ? n.value : null; }
+function ocPick(id, name) { const v = ocKeep(id); if (!ocPicked[id].includes(name)) ocPicked[id].push(name); renderOutside(); const n = document.getElementById("ocn-" + id); if (n && v !== null) n.value = v; }
+function ocUnpick(id, i) { const v = ocKeep(id); ocPicked[id].splice(i, 1); renderOutside(); const n = document.getElementById("ocn-" + id); if (n && v !== null) n.value = v; }
+async function ocCheckSave(id) {
+  const name = (document.getElementById("ocn-" + id).value || "").trim();
+  if (name.length < 3) { showToast("Type the common name."); return; }
+  if (!ocPicked[id].length) { showToast("Pick at least one Zoho item."); return; }
+  await ocSend("ocCheckItem", { id: id, name: name, zohoItems: ocPicked[id] }, "✔ Checked.");
+  ocChk = null; delete ocPicked[id];
+}
+async function ocRemoveItem(id) {
+  const f = await askForm("Remove this outside item?", [{ id: "note", label: "Why? (e.g. sold, moved inside, duplicate)", type: "text", min: 3 }], "Remove");
+  if (!f) return;
+  const x = ocPack.items.find(i => i.id === id);
+  await ocSend("ocCheckItem", { id: id, name: x ? x.name : "", zohoItems: ocPicked[id] || [], note: f.note, active: false }, "Removed from the list.");
+}
+async function ocSend(action, body, ok) {
+  showBusyOverlay();
+  try {
+    const d = await callApi(action, body);
+    if (!d.success) { showToast(d.error || "Not saved."); return false; }
+    ocPack = d; pcacheSave("oc_" + currentUser, d); renderOutside(); showToast(ok); loadNotifications(true); return true;
+  } catch (e) { showToast("No connection - not saved."); return false; }
+  finally { hideBusyOverlay(); }
+}
+async function ocAdd() {
+  const p = ocPack;
+  const f = await askForm("New outside item", [{ id: "name", label: "Item name", type: "text", min: 3, placeholder: "e.g. FRONT AXLE 4WD (OLD)" },
+    { id: "loc", label: "Location (optional)", type: "text", min: 0, placeholder: p.locations.join(" / ") }], "Add");
+  if (!f) return;
+  if (await ocSend("ocAddItem", { name: f.name, location: f.loc }, "✔ Added - take its photos and count it. The Parts Head will check the name.")) { ocTab = "todo"; renderOutside(); }
+}
+function ocTakePhoto(id) {
+  ocPhotoId = id;
+  let inp = document.getElementById("oc-cam");
+  if (!inp) { inp = document.createElement("input"); inp.type = "file"; inp.accept = "image/*"; inp.capture = "environment"; inp.id = "oc-cam"; inp.style.display = "none"; inp.onchange = () => ocPhotoChosen(inp); document.body.appendChild(inp); }
+  inp.value = ""; inp.click();
+}
+async function ocPhotoChosen(inp) {
+  const f = inp.files && inp.files[0]; if (!f || !ocPhotoId) return;
+  const keep = {}; document.querySelectorAll('[id^="ocq-"]').forEach(e => { if (e.value) keep[e.id] = e.value; });
+  showBusyOverlay();
+  try {
+    const b64 = await inspCompress(f);
+    const d = await callApi("ocUploadPhoto", { id: ocPhotoId, base64: b64, clientId: wbNewId() });
+    if (!d.success) { showToast(d.error || "Photo not saved."); return; }
+    const x = ocPack.items.find(i => i.id === ocPhotoId);
+    if (x) { x.today = x.today || { status: "Photos", photos: 0 }; x.today.photos = d.photos; }
+    renderOutside(); Object.keys(keep).forEach(id => { const e = document.getElementById(id); if (e) e.value = keep[id]; });
+    showToast("Photo " + d.photos + " saved.");
+  } catch (e) { showToast("No connection - take the photo again."); }
+  finally { hideBusyOverlay(); }
+}
+async function ocSave(id) {
+  const inp = document.getElementById("ocq-" + id), v = inp ? inp.value.trim() : "";
+  if (v === "" || isNaN(Number(v)) || Number(v) < 0) { showToast("Type the quantity you counted."); return; }
+  showBusyOverlay();
+  try {
+    const d = await callApi("ocSaveCount", { id: id, qty: Number(v) });
+    if (!d.success) { showToast(d.error || "Not saved."); return; }
+    showToast(!d.matched ? "✔ Saved." : d.diff ? "Saved - differs from Zoho by " + (d.diff > 0 ? "+" : "") + d.diff + " (sent to Parts Issues)." : "✔ Saved - matches Zoho.");
+    await openOutside(true);
+  } catch (e) { showToast("No connection - not saved."); }
+  finally { hideBusyOverlay(); }
+}
+async function ocPhotos(id) {
+  const ov = document.createElement("div"); ov.className = "rw-photo-ov"; ov.onclick = () => ov.remove();
+  ov.innerHTML = '<div class="notif-empty" style="color:#fff">Loading photos...</div>'; ov.style.display = "flex"; ov.style.flexDirection = "column"; ov.style.overflow = "auto"; document.body.appendChild(ov);
+  try {
+    const r = await callApi("ocPhotos", { id: id });
     ov.innerHTML = r.success && r.photos.length ? r.photos.map(x => '<img src="' + x.dataUrl + '" style="max-width:100%;max-height:70vh;margin:6px 0">').join("") : '<div class="notif-empty" style="color:#fff">' + escHtml(r.error || "No photo") + '</div>';
   } catch (e) { ov.innerHTML = '<div class="notif-empty" style="color:#fff">No connection</div>'; }
 }
