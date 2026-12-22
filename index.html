@@ -1705,6 +1705,12 @@ function renderNotifications(items, builtAt) {
       list.appendChild(div);
       return;
     }
+    if (it.action && it.action.kind === "yard") {
+      div.innerHTML = '<h4>' + escHtml(it.title || "") + '</h4>' + (it.detail ? '<p>' + escHtml(it.detail) + '</p>' : '') +
+        '<button class="btn btn-success" onclick="yardConfirm(' + escAttr(JSON.stringify(it.action.machine)) + ')">\u2714 Done - ' + (it.action.move === "Coming In" ? 'brought in' : 'taken') + '</button>';
+      list.appendChild(div);
+      return;
+    }
     if (it.action && it.action.kind === "partPhotos") {
       const id = it.action.id;
       div.innerHTML = '<h4>' + escHtml(it.title || "") + '</h4>' + (it.detail ? '<p>' + escHtml(it.detail) + '</p>' : '') +
@@ -1719,6 +1725,15 @@ function renderNotifications(items, builtAt) {
     if (it.module) div.onclick = () => openNotification(it);
     list.appendChild(div);
   });
+}
+async function yardConfirm(mn) {
+  showBusyOverlay();
+  try {
+    const d = await callApi("yardConfirm", { machine: mn });
+    if (!d.success) { showToast(d.error || "Not saved."); return; }
+    showToast("\u2714 Saved."); loadNotifications(true);
+  } catch (e) { showToast("No connection - try again."); }
+  finally { hideBusyOverlay(); }
 }
 // "28-12-2026 16:00" <-> "2026-12-28T16:00" (date & time boxes)
 function apToLocal(v) { const m = String(v || "").match(/^(\d{1,2})-(\d{1,2})-(\d{4})\s+(\d{1,2}):(\d{2})$/); return m ? m[3] + "-" + m[2].padStart(2, "0") + "-" + m[1].padStart(2, "0") + "T" + m[4].padStart(2, "0") + ":" + m[5] : ""; }
@@ -4681,7 +4696,9 @@ function wbActionLabel(a) {
   const names = { BRING_IN: "Bring in", MOVE: "Move", SET_STATE: a.state || "State", PDI_DONE: "PDI", COMPLETE: "Completed", RFS: "RFS",
     REQUEST_BAY: "Bay request", CANCEL_REQUEST: "Cancel bay request", SET_CONDITION: "Machine condition",
     BOOKED: "Booked", BOOKING_CANCELLED: "Booking cancelled", DO_RECEIVED: "DO received", SOLD: "Sold",
-    REWORK_RAISE: "Rework request", REWORK_START: "Start rework", REWORK_DONE: "Rework done" };
+    REWORK_RAISE: "Rework request", REWORK_START: "Start rework", REWORK_DONE: "Rework done",
+    NO_REWORK: "No rework", REWORK_ITEM_DONE: "Rework item done", SEND_YARD: "Send to yard", BRING_BACK: "Bring in from yard",
+    YARD_CONFIRM: "Confirm yard move", SEND_DELIVERY: "Send for delivery" };
   return (names[a.type] || a.type) + " " + (a.machine || "") + (a.toBay ? " → " + a.toBay : "");
 }
 
@@ -4708,7 +4725,7 @@ function wbLocalView() {
       const inv = v.inventory.filter(x => x.machineNumber === a.machine)[0] || {};
       v.inventory = v.inventory.filter(x => x.machineNumber !== a.machine);
       v.machines.push({ machineNumber: a.machine, rcNo: inv.rcNo || "", model: inv.model || "", stage: "Under Refurb",
-        bay: a.toBay, workState: "Working", stopReason: "", stateSince: now, workshopIn: now });
+        bay: a.toBay, workState: "Working", stopReason: "", stateSince: now, workshopIn: now, yardMove: "Coming In", yardMoveAt: now, yardMoveBy: currentUser });
       pending[a.machine] = true;
     } else if (a.type === "ROLLCALL") {
       (a.items || []).forEach(it => {
@@ -4721,6 +4738,15 @@ function wbLocalView() {
     } else if ((a.type === "REQUEST_BAY" || a.type === "CANCEL_REQUEST") && !find(a.machine)) {
       const inv = v.inventory.filter(m => m.machineNumber === a.machine)[0];
       if (inv) inv.needsType = a.type === "REQUEST_BAY" ? a.needsType : "";
+    } else if (a.type === "YARD_CONFIRM") {
+      const x = find(a.machine);
+      if (x) x.yardMove = x.yardMove === "To Yard" && x.stage === "Under Refurb" ? "In Yard" : "";
+      v.yardOut = (v.yardOut || []).filter(y => y.machineNumber !== a.machine);
+      pending[a.machine] = true;
+    } else if (a.type === "REWORK_ITEM_DONE") {
+      const r = (v.rework || []).filter(q => q.id === a.reworkId)[0];
+      if (r) { const ps = rwPs(r); if (ps[a.i]) { ps[a.i].doneAt = now; ps[a.i].doneBy = currentUser; ps[a.i].doneFileId = a.fileId; } r.problems = JSON.stringify(ps); r.status = "In Progress"; }
+      pending[a.machine] = true;
     } else if (a.type !== "REWORK_START") {
       const x = find(a.machine); if (!x) return;
       pending[a.machine] = true;
@@ -4734,18 +4760,36 @@ function wbLocalView() {
       if (a.type === "SET_STATE") { x.workState = a.state; x.stopReason = a.state === "Stopped" ? a.reason : ""; x.stateSince = now; }
       if (a.type === "PDI_DONE") { x.pdiDone = now; x.pdiStatus = "Waiting Parts Head"; x.pdiFromBay = x.bay; x.bay = ""; x.workState = ""; x.stopReason = ""; }
       if (a.type === "RFS") v.machines = v.machines.filter(m => m.machineNumber !== a.machine);
+      if (a.type === "SEND_YARD") {
+        if (x.stage === "Rework") {
+          v.machines = v.machines.filter(m => m.machineNumber !== a.machine);
+          (v.rework || []).filter(r => r.machine === a.machine).forEach(r => { r.status = "Open"; r.machineStage = "Out"; });
+          v.rework = (v.rework || []).filter(r => !(r.machine === a.machine && rwPs(r).every(p => p.doneAt)));
+          (v.yardOut = v.yardOut || []).push({ machineNumber: x.machineNumber, rcNo: x.rcNo, model: x.model, yardMove: "To Yard", yardMoveAt: now, yardMoveBy: currentUser });
+        } else { x.bay = ""; x.workState = ""; x.stopReason = ""; x.yardMove = "To Yard"; x.yardMoveAt = now; x.yardMoveBy = currentUser; }
+      }
+      if (a.type === "BRING_BACK") { x.bay = a.toBay; x.workState = "Working"; x.yardMove = "Coming In"; x.yardMoveAt = now; x.yardMoveBy = currentUser; }
+      if (a.type === "SEND_DELIVERY") {
+        v.machines = v.machines.filter(m => m.machineNumber !== a.machine);
+        v.rework = (v.rework || []).filter(r => r.machine !== a.machine);
+        (v.yardOut = v.yardOut || []).push({ machineNumber: x.machineNumber, rcNo: x.rcNo, model: x.model, yardMove: "For Delivery", yardMoveAt: now, yardMoveBy: currentUser });
+      }
       if (a.type === "REWORK_DONE") {
         v.machines = v.machines.filter(m => m.machineNumber !== a.machine);
         v.rework = (v.rework || []).filter(r => !(r.machine === a.machine && r.status !== "Waiting for DO"));
       }
     }
     if (a.type === "REWORK_START") {
-      const rws = (v.rework || []).filter(r => r.machine === a.machine && r.status === "Open");
-      rws.forEach(r => r.status = "In Progress");
-      if (!find(a.machine) && rws.length) {
-        v.machines.push({ machineNumber: a.machine, rcNo: rws[0].rcNo, model: rws[0].model, stage: "Rework", bay: a.toBay,
-          workState: "Working", stopReason: "", stateSince: now, salesStage: rws[0].salesStage });
+      const rws = (v.rework || []).filter(r => r.machine === a.machine && (r.status === "Open" || r.status === "In Progress"));
+      rws.forEach(r => { r.status = "In Progress"; r.machineStage = "Rework"; });
+      const dl = (v.delivery || []).filter(d => d.machineNumber === a.machine)[0];
+      const src = rws[0] || dl;
+      if (!find(a.machine) && src) {
+        v.machines.push({ machineNumber: a.machine, rcNo: src.rcNo, model: src.model, stage: "Rework", bay: a.toBay,
+          workState: "Working", stopReason: "", stateSince: now, salesStage: src.salesStage || "Booked", doReceived: src.doReceived || (dl ? 1 : null),
+          deliveryAt: src.deliveryAt, yardMove: "Coming In", yardMoveAt: now, yardMoveBy: currentUser });
       }
+      v.delivery = (v.delivery || []).filter(d => d.machineNumber !== a.machine);
       pending[a.machine] = true;
     }
   });
@@ -4801,7 +4845,8 @@ function renderWorkshopBoard() {
   if (!v) return;
   if (wbView === "rollcall") { renderWbRollcall(v, body); return; }
 
-  const inWs = v.machines;
+  const parked = v.machines.filter(wbParked);
+  const inWs = v.machines.filter(x => !wbParked(x));
   const working = inWs.filter(x => x.workState === "Working").length;
   const stopped = inWs.filter(x => x.workState === "Stopped").length;
   let html = '<div class="task-count-text">' + inWs.length + ' in workshop · 🟢 ' + working + ' working · 🔴 ' + stopped + ' stopped</div>';
@@ -4816,21 +4861,19 @@ function renderWorkshopBoard() {
       (v.rollcall.overdue ? "is late" : "due by " + v.rollcall.due) + ' → tap to start</div>';
   }
 
-  const rws = (v.rework || []).slice().sort((a, b) => (a.dueAt || 9e15) - (b.dueAt || 9e15));
-  if (rws.length) {
-    html += '<div class="wb-section">\uD83D\uDD27 Rework requests (' + rws.length + ')</div>';
-    rws.forEach(r => {
-      const late = r.dueAt && Date.now() > r.dueAt;
-      html += '<div class="card wb-rw ' + (late || r.type === "Urgent after-sale" ? "late" : "") + '"><div><b>' + escHtml(r.machine) + '</b> <span class="wb-muted">' +
-        escHtml(r.rcNo || "") + ' \u00B7 ' + escHtml(r.model || "") + ' \u00B7 ' + escHtml(r.salesStage || r.stageWhenRaised) + '</span></div>' +
-        '<div class="wb-rw-type">' + escHtml(r.type) + ' \u00B7 ' + escHtml(r.status) +
-        (r.dueAt ? ' \u00B7 due ' + new Date(r.dueAt).toLocaleString("en-IN", { day: "2-digit", month: "short", hour: "2-digit", minute: "2-digit" }) + (late ? " (late)" : "") : "") + '</div>' +
-        '<div>' + rwProblemsHtml(r) + '</div><div class="wb-muted">by ' + escHtml(who(r.raisedBy)) + '</div>' +
-        (v.perms.rework && r.status === "Open" ? '<button class="btn btn-outline wb-small" style="margin-top:8px !important" onclick="wbOpenReworkStart(\'' + escHtml(r.machine) + '\')">Start rework</button>' : '') +
-        '</div>';
+  // the Yard Manager has to move these (bring in / take out) - the Workshop can confirm too
+  const coming = inWs.filter(x => x.yardMove === "Coming In");
+  const going = (v.yardOut || []).concat(parked.filter(x => x.yardMove === "To Yard"));
+  if (coming.length || going.length) {
+    html += '<div class="wb-section">\uD83D\uDE9A Yard Manager to move (' + (coming.length + going.length) + ') \u00B7 TAT ' + (v.yardTat || 1) + ' h</div>';
+    coming.concat(going).forEach(x => {
+      const mins = Math.round((Date.now() - (x.yardMoveAt || Date.now())) / 60000), late = mins > 60 * (v.yardTat || 1);
+      const what = x.yardMove === "Coming In" ? "bring in to " + (x.bay || "?") : x.yardMove === "For Delivery" ? "take for delivery" : "take to the yard";
+      html += '<div class="wb-inv"><div><b>' + escHtml(x.machineNumber) + '</b> <span class="wb-muted">' + escHtml(x.rcNo || "") + ' \u00B7 ' + escHtml(x.model || "") + '</span>' +
+        '<div class="' + (late ? 'wb-cant' : 'wb-need') + '">\u23F3 Yard Manager: ' + escHtml(what) + ' \u00B7 ' + (mins < 60 ? mins + ' min' : Math.round(mins / 6) / 10 + ' h') + '</div></div>' +
+        ((v.perms.bringIn || v.perms.move) ? '<button class="btn btn-outline wb-small" onclick="wbYardOk(' + escAttr(JSON.stringify(x.machineNumber)) + ')">\u2714 Done</button>' : '') + '</div>';
     });
   }
-
   (v.queue || []).forEach(q => {
     const waiting = q.waiting.filter(w => !(v.machines.filter(m => m.machineNumber === w.machineNumber && !m.needsType)[0]));
     if (!waiting.length) return;
@@ -4882,6 +4925,7 @@ function renderWorkshopBoard() {
     }
   });
 
+  html += wbReworkHtml(v, parked);
   html += '<div class="wb-section">Waiting to come in · Inventory (' + v.inventory.length + ')</div>';
   html += v.inventory.length ? v.inventory.map(m =>
     '<div class="wb-inv"><div><b>' + escHtml(m.machineNumber) + '</b>' + wbPrioChip(m) + (m.cat ? ' <span class="im-tag">Cat ' + escHtml(m.cat) + '</span>' : '') + ' <span class="wb-muted">' + escHtml(m.model) + ' \u00B7 ' + escHtml(m.rcNo) + '</span>' +
@@ -4896,6 +4940,85 @@ function renderWorkshopBoard() {
   body.innerHTML = html;
 }
 
+// 22 Dec 2026: an Under Refurb machine sent to the yard (no bay)
+function wbParked(x) { return x.stage === "Under Refurb" && !x.bay && (x.yardMove === "To Yard" || x.yardMove === "In Yard"); }
+function rwPs(r) { let ps = []; try { ps = JSON.parse(r.problems || "[]"); } catch (e) {} if (!ps.length && r.request) ps = [{ text: r.request }]; return ps; }
+function wbDue(ts) { return ts ? new Date(ts).toLocaleString("en-IN", { day: "2-digit", month: "short", hour: "2-digit", minute: "2-digit" }) : ""; }
+// rework requests (booked machines: before and after the DO), machines to bring in for the delivery PDI, parked machines
+function wbReworkHtml(v, parked) {
+  let html = "";
+  const rws = (v.rework || []).filter(r => r.status === "Open" || r.status === "In Progress").slice().sort((a, b) => (a.dueAt || 9e15) - (b.dueAt || 9e15));
+  const byM = {};
+  rws.forEach(r => { (byM[r.machine] = byM[r.machine] || []).push(r); });
+  const mns = Object.keys(byM);
+  if (mns.length) {
+    html += '<div class="wb-section">\uD83D\uDD27 Rework requests (' + mns.length + ' machine(s))</div>';
+    mns.forEach(mn => {
+      const list = byM[mn], r0 = list[0];
+      const inside = v.machines.some(m => m.machineNumber === mn && m.stage === "Rework");
+      const due = list.map(r => r.dueAt).filter(Boolean).sort()[0];
+      const late = due && Date.now() > due;
+      const all = [].concat(...list.map(rwPs)), done = all.filter(p => p.doneAt).length;
+      const booked = r0.salesStage === "Booked";
+      html += '<div class="card wb-rw ' + (late || r0.type === "Urgent after-sale" ? "late" : "") + '"><div><b>' + escHtml(mn) + '</b> <span class="wb-muted">' +
+        escHtml(r0.rcNo || "") + ' \u00B7 ' + escHtml(r0.model || "") + ' \u00B7 ' + escHtml(r0.salesStage || r0.stageWhenRaised) + '</span></div>' +
+        '<div class="wb-rw-type">' + escHtml(r0.type) + ' \u00B7 ' + done + '/' + all.length + ' done' +
+        (due ? ' \u00B7 deliver by ' + wbDue(due) + (late ? " (late)" : "") : booked && !r0.doReceived ? ' \u00B7 DO not received - no deadline yet' : '') +
+        (inside ? ' \u00B7 in the workshop' : ' \u00B7 in the yard') + '</div>' +
+        '<div class="rw-probs">' + list.map(r => rwPs(r).map((p, i) => '<div>' + (p.doneAt ? '\u2705 ' : '\u2B1C ') + escHtml(p.text) +
+          (p.fileId ? ' <a href="#" onclick="rwShowPhoto(\'' + escAttr(p.fileId) + '\');return false">\uD83D\uDCF7</a>' : '') + '</div>').join("")).join("") + '</div>' +
+        '<div class="wb-muted">by ' + escHtml(who(r0.raisedBy)) + '</div>' +
+        (v.perms.rework && !inside ? '<button class="btn btn-outline wb-small" style="margin-top:8px !important" onclick="wbOpenReworkStart(\'' + escHtml(mn) + '\')">Bring in (pick an empty bay)</button>' : '') +
+        (inside ? '<button class="btn btn-outline wb-small" style="margin-top:8px !important" onclick="wbOpenMachine(\'' + escHtml(mn) + '\')">Open</button>' : '') +
+        '</div>';
+    });
+  }
+  const dl = (v.delivery || []).filter(d => !byM[d.machineNumber]);
+  if (dl.length) {
+    html += '<div class="wb-section">\uD83D\uDE9A DO received - bring in for the delivery PDI (' + dl.length + ')</div>';
+    dl.forEach(d => {
+      const late = d.deliveryAt && Date.now() > d.deliveryAt;
+      html += '<div class="card wb-rw ' + (late ? 'late' : '') + '"><div><b>' + escHtml(d.machineNumber) + '</b> <span class="wb-muted">' + escHtml(d.rcNo || "") + ' \u00B7 ' + escHtml(d.model || "") + '</span></div>' +
+        '<div class="wb-rw-type">All rework done \u00B7 small PDI, then send for delivery' + (d.deliveryAt ? ' \u00B7 deliver by ' + wbDue(d.deliveryAt) + (late ? ' (late)' : '') : '') + '</div>' +
+        (v.perms.rework ? '<button class="btn btn-outline wb-small" style="margin-top:8px !important" onclick="wbOpenReworkStart(\'' + escHtml(d.machineNumber) + '\')">Bring in (pick an empty bay)</button>' : '') + '</div>';
+    });
+  }
+  if (parked.length) {
+    html += '<div class="wb-section">\uD83C\uDD7F Under refurb - parked in the yard (' + parked.length + ')</div>';
+    parked.forEach(x => {
+      html += '<div class="wb-inv"><div><b>' + escHtml(x.machineNumber) + '</b>' + (v.pending[x.machineNumber] ? ' \u23F3' : '') + ' <span class="wb-muted">' + escHtml(x.rcNo || "") + ' \u00B7 ' + escHtml(x.model || "") + '</span>' +
+        '<div class="wb-muted">' + (x.yardMove === "To Yard" ? 'waiting for the Yard Manager to take it' : 'in the yard') + (x.yardMoveAt ? ' \u00B7 since ' + wbAgo(x.yardMoveAt) : '') + '</div></div>' +
+        ((v.perms.bringIn || v.perms.move) ? '<button class="btn btn-outline wb-small" onclick="wbOpenBringBack(\'' + escHtml(x.machineNumber) + '\')">Bring in</button>' : '') + '</div>';
+    });
+  }
+  return html;
+}
+function wbYardOk(mn) {
+  if (!confirm(mn + ": the Yard Manager has moved it?")) return;
+  wbQueueAction({ type: "YARD_CONFIRM", machine: mn });
+}
+function wbOpenBringBack(mn) {
+  const v = wbLocalView();
+  wbSheetCtx = { machine: mn };
+  document.getElementById("wb-sheet-body").innerHTML = '<h3>Bring ' + escHtml(mn) + ' in from the yard</h3>' +
+    '<label>Into bay</label><select id="wb-bb-bay">' + wbFreeBayOptions(v, mn, "") + '</select>' +
+    '<div class="wb-muted">The Yard Manager is told to bring it in (TAT ' + (v.yardTat || 1) + ' h).</div>' +
+    '<button class="btn btn-primary" onclick="wbQueueAction({type:\'BRING_BACK\',machine:wbSheetCtx.machine,toBay:document.getElementById(\'wb-bb-bay\').value});wbCloseSheet()">Bring in</button>' +
+    '<button class="btn btn-outline" onclick="wbCloseSheet()">Cancel</button>';
+  document.getElementById("wb-sheet").classList.add("show");
+}
+function wbSendYard(mn) {
+  const v = wbLocalView(), x = v.machines.filter(m => m.machineNumber === mn)[0];
+  if (!x) return;
+  let msg = "Send " + mn + " to the yard? The bay is freed and the Yard Manager is told to take it.";
+  if (x.stage === "Rework") {
+    const all = [].concat(...(v.rework || []).filter(r => r.machine === mn).map(rwPs)), left = all.filter(p => !p.doneAt).length;
+    msg += left ? "\n" + left + " rework item(s) not done stay open - you can bring it in again." : "\nAll rework items are done.";
+  } else msg += "\nIt stays Under Refurb, parked in the yard, until you bring it in again.";
+  if (!confirm(msg)) return;
+  wbQueueAction({ type: "SEND_YARD", machine: mn });
+  wbCloseSheet();
+}
 function wbRc(v, mn, rc) {
   if (rc) return rc;
   const f = (v.machines || []).concat(v.inventory || []).filter(m => m.machineNumber === mn)[0];
@@ -4914,7 +5037,8 @@ function wbTile(code, x, v) {
     (x.stateSince ? ' · ' + wbAgo(x.stateSince) : '') + '</div>' +
     (x.machineRuns === "No" ? '<div class="wb-cant">\u26D4 Can\'t run' + (x.howToMove === "Temporary step" ? ' \u00B7 temp step' : '') + '</div>' : '') +
     (x.needsType ? '<div class="wb-need">\u23F3 needs ' + escHtml(x.needsType) + (x.thenType ? ' \u2192 ' + escHtml(x.thenType) : '') + '</div>' : '') +
-    (x.pdiStatus === "Rejected" ? '<div class="wb-cant">\u2716 PDI rejected: ' + escHtml(x.pdiNote || "") + '</div>' : '') + '</div>';
+    (x.pdiStatus === "Rejected" ? '<div class="wb-cant">\u2716 PDI rejected: ' + escHtml(x.pdiNote || "") + '</div>' : '') +
+    (x.yardMove === "Coming In" ? '<div class="wb-need">\uD83D\uDE9A coming from the yard</div>' : '') + '</div>';
 }
 
 // ---------- pop-up (bottom sheet) ----------
@@ -4983,27 +5107,36 @@ function wbOpenMachine(mn) {
   }
   if (p.status) h += '<button class="btn btn-outline" onclick="wbPartsReq(' + escAttr(JSON.stringify(mn)) + ')">\uD83D\uDCF7 Waiting parts - send photos to Parts Room</button>';
   if (x.stage === "Rework") {
-    const mine = (v.rework || []).filter(r => r.machine === mn && r.status !== "Waiting for DO");
-    h += '<div class="wb-section">\uD83D\uDD27 Rework</div>' + mine.map(r => '<div class="wb-muted">\u2022 ' + escHtml(r.type) + ': ' + escHtml(r.request) + '</div>').join("");
-    if (p.rework) {
-      wbRwDone = wbRwDone && wbRwDone.mn === mn ? wbRwDone : { mn: mn, ph: {} };
-      h += '<div class="wb-muted" style="margin-top:6px">Take one photo of the finished work for every problem:</div>';
-      mine.forEach(r => {
-        let ps = []; try { ps = JSON.parse(r.problems || "[]"); } catch (e) {}
-        if (!ps.length) ps = [{ text: r.request }];
-        ps.forEach((pp, i) => {
-          const k = r.id + "|" + i, got = wbRwDone.ph[k];
-          h += '<div class="rw-done-ph" id="rwd-' + escAttr(k) + '">' + (got ? '\u2705' : '\u2B1C') + ' <span style="flex:1">' + escHtml(pp.text) + '</span>' +
-            '<button class="btn btn-outline" onclick="wbRwDonePhoto(' + escAttr(JSON.stringify(r.id)) + ',' + i + ')">\uD83D\uDCF7 ' + (got ? 'Retake' : 'Done photo') + '</button></div>';
-        });
+    // 22 Dec 2026: each problem is marked done with its photo; the machine can go back to the yard any time;
+    // after the DO: everything done + the small delivery PDI -> send for delivery
+    const mine = (v.rework || []).filter(r => r.machine === mn && (r.status === "Open" || r.status === "In Progress"));
+    const booked = x.salesStage === "Booked";
+    h += '<div class="wb-section">\uD83D\uDD27 Rework' + (x.deliveryAt ? ' \u00B7 deliver by ' + wbDue(x.deliveryAt) : booked && !x.doReceived ? ' \u00B7 DO not received yet' : '') + '</div>';
+    let left = 0;
+    mine.forEach(r => {
+      rwPs(r).forEach((pp, i) => {
+        if (!pp.doneAt) left++;
+        h += '<div class="rw-done-ph">' + (pp.doneAt ? '\u2705' : '\u2B1C') + ' <span style="flex:1">' + escHtml(pp.text) +
+          (pp.fileId ? ' <a href="#" onclick="rwShowPhoto(\'' + escAttr(pp.fileId) + '\');return false">\uD83D\uDCF7</a>' : '') +
+          (pp.doneAt ? '<br><span class="wb-muted">done ' + escHtml(wbDue(pp.doneAt)) + ' \u00B7 ' + escHtml(who(pp.doneBy || "")) + (pp.doneFileId ? ' \u00B7 <a href="#" onclick="rwShowPhoto(\'' + escAttr(pp.doneFileId) + '\');return false">done photo</a>' : '') + '</span>' : '') + '</span>' +
+          (!pp.doneAt && p.rework ? '<button class="btn btn-outline" onclick="wbRwItemPhoto(' + escAttr(JSON.stringify(r.id)) + ',' + i + ')">\uD83D\uDCF7 Done</button>' : '') + '</div>';
       });
-      h += '<label>What was done</label><input type="text" id="wb-rw-note" maxlength="300" placeholder="e.g. AC blower replaced">' +
-        '<button class="btn btn-success" onclick="wbDoReworkDone()">Rework done (leaves the workshop)</button>';
+    });
+    if (!mine.length) h += '<div class="wb-muted">No rework open' + (x.doReceived ? ' - only the delivery PDI.' : '.') + '</div>';
+    if (p.rework && booked && x.doReceived) {
+      const dl = v.deliveryPdiList || [];
+      h += '<div class="wb-section">\u2714 Delivery PDI (' + dl.length + ' points)</div>' +
+        (left ? '<div class="wb-cant">Finish the ' + left + ' rework item(s) above first.</div>' : '') +
+        dl.map((c, i) => '<label class="wb-check" style="margin-left:0;display:block"><input type="checkbox" class="wb-dpdi" value="' + escAttr(c) + '"' + (left ? ' disabled' : '') + '> ' + escHtml(c) + '</label>').join("") +
+        '<input type="text" id="wb-dl-note" maxlength="300" placeholder="Note (optional)"' + (left ? ' disabled' : '') + '>' +
+        '<button class="btn btn-success" onclick="wbSendDelivery()"' + (left ? ' disabled' : '') + '>\uD83D\uDE9A Send for delivery</button>';
     }
   } else {
   h += '<div class="wb-section">PDI \u2192 Parts Room \u2192 Sales Team \u2192 RFS</div>' + wbPdiSteps(x, v);
   if (p.pdi && x.pdiStatus !== "Waiting Parts Head" && x.pdiStatus !== "Waiting Sales Manager") h += '<button class="btn btn-primary" onclick="wbOpenPdi()">\u2714 Proceed with PDI</button>';
   }
+  if (x.yardMove === "Coming In" && (p.bringIn || p.move)) h += '<button class="btn btn-outline" onclick="wbYardOk(' + escAttr(JSON.stringify(mn)) + ');wbCloseSheet()">\u2714 Machine has arrived in the bay</button>';
+  if ((p.move || p.rework) && x.pdiStatus !== "Waiting Parts Head" && x.pdiStatus !== "Waiting Sales Manager") h += '<button class="btn btn-outline" onclick="wbSendYard(' + escAttr(JSON.stringify(mn)) + ')">\u21A9 Send to yard</button>';
   if (!p.move && !p.status && !p.pdi && !p.rfs && !p.rework && !p.complete) h += '<div class="wb-muted" style="margin-top:12px">You can view only.</div>';
   h += '<button class="btn btn-outline" onclick="mvHistory(' + escAttr(JSON.stringify(mn)) + ')">🕘 History (date &amp; time of every step)</button>';
   h += '<div class="alert" id="alert-wb-sheet"></div><button class="btn btn-outline" onclick="wbCloseSheet()">Close</button>';
@@ -5196,12 +5329,15 @@ function wbOpenReworkStart(mn) {
   const inWs = v.machines.filter(m => m.machineNumber === mn)[0];
   wbSheetCtx = { machine: mn };
   const r = (v.rework || []).filter(x => x.machine === mn)[0] || {};
-  document.getElementById("wb-sheet-body").innerHTML = '<h3>Start rework ' + escHtml(mn) + '</h3>' +
-    '<div class="wb-muted">' + escHtml(r.type || "") + ':</div>' + rwProblemsHtml(r) +
+  const dl = (v.delivery || []).filter(d => d.machineNumber === mn)[0];
+  document.getElementById("wb-sheet-body").innerHTML = '<h3>Bring in ' + escHtml(mn) + '</h3>' +
+    (r.id ? '<div class="wb-muted">' + escHtml(r.type || "") + ':</div>' + (v.rework || []).filter(x => x.machine === mn).map(q => rwPs(q).map(p => '<div>' + (p.doneAt ? '\u2705 ' : '\u2B1C ') + escHtml(p.text) + '</div>').join("")).join("")
+      : dl ? '<div class="wb-muted">All rework is done - bring it in for the small delivery PDI.</div>' : '') +
+    '<div class="wb-muted" style="margin-top:6px">The Yard Manager is told to bring it in (TAT ' + (v.yardTat || 1) + ' h).</div>' +
     (inWs ? '<div class="wb-muted" style="margin-top:8px">Already in ' + escHtml(inWs.bay || "the workshop") + '.</div>'
           : '<label>Bring into</label><select id="wb-rw-bay">' + wbFreeBayOptions(v, mn, r.type === "Urgent after-sale" ? "FIELD" : "") + '</select>' +
             '<div class="wb-muted">Choose FIELD if the work is done at the customer site.</div>') +
-    '<button class="btn btn-primary" onclick="wbDoReworkStart(' + (inWs ? 'true' : 'false') + ')">Start</button>' +
+    '<button class="btn btn-primary" onclick="wbDoReworkStart(' + (inWs ? 'true' : 'false') + ')">' + (inWs ? 'Start' : 'Bring in') + '</button>' +
     '<button class="btn btn-outline" onclick="wbCloseSheet()">Cancel</button>';
   document.getElementById("wb-sheet").classList.add("show");
 }
@@ -5295,6 +5431,42 @@ async function wbRwDoneChosen(inp) {
   } catch (e) { showAlert(al, "error", "No connection - photo not saved."); }
   finally { hideBusyOverlay(); }
 }
+// one rework item done: photo of the finished work -> REWORK_ITEM_DONE
+let wbRwItem = null;
+function wbRwItemPhoto(rw, i) {
+  wbRwItem = { mn: wbSheetCtx.machine, rw: rw, i: i };
+  let inp = document.getElementById("wb-rwi-cam");
+  if (!inp) {
+    inp = document.createElement("input"); inp.type = "file"; inp.accept = "image/*"; inp.setAttribute("capture", "environment");
+    inp.id = "wb-rwi-cam"; inp.style.display = "none"; inp.onchange = () => wbRwItemChosen(inp); document.body.appendChild(inp);
+  }
+  inp.value = ""; inp.click();
+}
+async function wbRwItemChosen(inp) {
+  const f = inp.files && inp.files[0], t = wbRwItem;
+  if (!f || !t) return;
+  const al = document.getElementById("alert-wb-sheet");
+  showBusyOverlay();
+  try {
+    const base64 = await inspCompress(f);
+    const r = await callApi("uploadReworkPhoto", { kind: "done", machine: t.mn, n: t.i + 1, base64: base64, clientId: wbNewId() });
+    if (!r.success) { if (al) showAlert(al, "error", r.error || "Photo not saved."); return; }
+    wbQueueAction({ type: "REWORK_ITEM_DONE", machine: t.mn, reworkId: t.rw, i: t.i, fileId: r.fileId, fileName: r.fileName });
+    showToast("\u2714 Marked done.");
+    wbOpenMachine(t.mn);
+  } catch (e) { if (al) showAlert(al, "error", "No connection - photo not saved. Try again."); }
+  finally { hideBusyOverlay(); }
+}
+function wbSendDelivery() {
+  const v = wbLocalView();
+  const checks = [...document.querySelectorAll(".wb-dpdi:checked")].map(c => c.value);
+  const al = document.getElementById("alert-wb-sheet");
+  if (checks.length < (v.deliveryPdiList || []).length) { showAlert(al, "error", "Tick every point of the delivery PDI (" + checks.length + " of " + (v.deliveryPdiList || []).length + ")."); return; }
+  const mn = wbSheetCtx.machine;
+  if (!confirm("Send " + mn + " for delivery? It leaves the workshop and the Yard Manager is told to take it.")) return;
+  wbQueueAction({ type: "SEND_DELIVERY", machine: mn, checks: checks, note: (document.getElementById("wb-dl-note").value || "").trim() });
+  wbCloseSheet();
+}
 function wbDoReworkDone() {
   const note = document.getElementById("wb-rw-note").value.trim();
   const al = document.getElementById("alert-wb-sheet");
@@ -5350,6 +5522,8 @@ function sbLocalView() {
     if (!x) return;
     pending[a.machine] = true;
     if (a.type === "BOOKED") { x.salesStage = "Booked"; x.bookedAt = now; x.doReceived = null; }
+    if (a.type === "NO_REWORK") x.custRework = "No rework";
+    if (a.type === "REWORK_RAISE" && x.salesStage === "Booked") x.custRework = "Entered";
     if (a.type === "BOOKING_CANCELLED") { x.salesStage = "RFS"; x.bookedAt = null; x.doReceived = null; }
     if (a.type === "DO_RECEIVED") { x.doReceived = now; x.deliveryAt = a.deliveryAt || null; x.deliveryStatus = "Waiting Sales Head"; x.rework.forEach(r => { if (r.status === "Waiting for DO") r.status = "Open"; if (a.deliveryAt) r.dueAt = a.deliveryAt; }); }
     if (a.type === "SOLD") { x.salesStage = "Sold"; x.soldAt = now; }
@@ -5404,7 +5578,7 @@ function renderSalesBoard() {
       h += '<div class="wb-inv" onclick="sbOpenMachine(\'' + escHtml(x.machineNumber) + '\')" style="cursor:pointer"><div>' +
         '<b>' + escHtml(x.machineNumber) + '</b>' + (v.pending[x.machineNumber] ? ' ⏳' : '') + ' <span class="wb-muted">' + escHtml(x.model) + ' · ' + escHtml(x.rcNo) + '</span>' +
         '<div class="wb-muted">' + (since ? g[0] + ' for ' + sbDays(since) : '') +
-        (g[0] === "Booked" ? (x.doReceived ? ' · ✔ DO received' : ' · DO pending') : '') +
+        (g[0] === "Booked" ? (x.doReceived ? ' · ✔ DO received' : ' · DO pending') + (!x.custRework && x.bookedAt ? ' · \u23F1 customer rework?' : '') + (x.deliveryStatus === "Sent for delivery" ? ' · 🚚 sent for delivery' : '') : '') +
         (x.deliveryAt && g[0] === "Booked" ? ' · 🚚 delivery ' + escHtml(new Date(x.deliveryAt).toLocaleString("en-IN", { day: "numeric", month: "short", hour: "2-digit", minute: "2-digit" })) + (x.deliveryStatus === "Approved" ? ' ✔' : ' (Sales Head to approve)') : '') + '</div>' +
         (x.stage === "Rework" ? '<div class="wb-rw-tag">🔧 In rework</div>' : x.reworkCheck ? '<div class="wb-rw-tag">\u2714 Rework done - Sales Team to approve (Alerts) \u00B7 Sales Team to collect from the workshop</div>' : open.length ? '<div class="wb-rw-tag">🔧 ' + open.length + ' rework request(s)</div>' : '') +
         '</div><div class="wb-muted">&rsaquo;</div></div>';
@@ -5428,9 +5602,17 @@ function sbOpenMachine(mn) {
     if (x.salesStage === "RFS" || x.salesStage === "Booked") h += '<button class="btn btn-success" onclick="sbDo(\'SOLD\')">Mark Sold</button>';
   }
   if (p.doReceived && x.salesStage === "Booked" && !x.doReceived) h += '<button class="btn btn-outline" onclick="sbDo(\'DO_RECEIVED\')">✔ DO received</button>';
+  // 22 Dec 2026: the customer's rework within 24 h of booking - or "No rework"
+  if (x.salesStage === "Booked" && !x.custRework && x.bookedAt) {
+    const left = x.bookedAt + 24 * 3600000 - Date.now();
+    h += '<div class="' + (left < 0 ? 'wb-cant' : 'wb-need') + '" style="margin-top:10px">\u23F1 Enter the customer\'s rework below, or tap No rework - ' +
+      (left < 0 ? Math.round(-left / 360000) / 10 + ' h late' : Math.round(left / 360000) / 10 + ' h left (24 h TAT)') + '</div>';
+    if (p.raiseRework && !x.rework.some(r => r.status !== "Cancelled" && r.status !== "Rejected")) h += '<button class="btn btn-outline" onclick="sbDo(\'NO_REWORK\')">\u2716 No rework - customer wants nothing fixed</button>';
+  } else if (x.salesStage === "Booked" && x.custRework === "No rework") h += '<div class="wb-muted" style="margin-top:8px">\u2714 No rework (customer)</div>';
+  if (x.salesStage === "Booked" && x.deliveryStatus === "Sent for delivery") h += '<div class="im-ok" style="margin-top:8px">\uD83D\uDE9A Sent for delivery by the Workshop</div>';
   if (p.raiseRework) {
     const rule = (v.reworkRules || {})[x.salesStage] || {};
-    const when = x.salesStage === "Booked" ? (x.doReceived ? "done within " + rule.days + " day(s)" : "starts after DO, then " + rule.days + " day(s)") : "done within " + rule.days + " day(s)";
+    const when = x.salesStage === "Booked" ? (x.doReceived ? "done by the delivery time" : "the Workshop can start now; the delivery time (at DO) is the deadline") : "done within " + rule.days + " day(s)";
     h += '<label>Raise rework</label><div class="wb-muted">' + escHtml(rule.type || "") + ' · ' + when + '</div>' +
       '<div class="wb-muted">Add the problems one at a time, each with one photo. Then send them together.</div>' +
       '<div id="sb-rw-list"></div>' +
@@ -5482,7 +5664,7 @@ function sbMarkRfs(mn) {
   if (sbBoard) { sbBoard.readyRfs = (sbBoard.readyRfs || []).filter(x => x.machineNumber !== mn); renderSalesBoard(); }
 }
 async function sbDo(type) {
-  const msg = { BOOKED: "Mark as Booked?", BOOKING_CANCELLED: "Booking cancelled - put back to RFS?", SOLD: "Mark as Sold? It disappears from this list after 3 days.", DO_RECEIVED: "DO received?" }[type];
+  const msg = { NO_REWORK: "The customer wants no rework? (closes the 24 h task)", BOOKED: "Mark as Booked?", BOOKING_CANCELLED: "Booking cancelled - put back to RFS?", SOLD: "Mark as Sold? It disappears from this list after 3 days.", DO_RECEIVED: "DO received?" }[type];
   const mn = wbSheetCtx.machine;
   const v = sbLocalView(), x = v && v.machines.filter(m => m.machineNumber === mn)[0];
   const act = { type: type, machine: mn };
@@ -5685,7 +5867,7 @@ function renderWbRollcall(v, body) {
   if (!v.machines.length) { body.innerHTML = '<div class="notif-empty">No machines in the workshop.</div>'; return; }
   let h = '<div class="task-count-text">' + (v.rollcall.done ? "Done today" + (v.rollcall.by ? " by " + escHtml(who(v.rollcall.by)) : "") + (v.rollcall.pending ? " (not uploaded yet)" : "") + ". You can do it again if something changed."
     : "Confirm where each machine is and whether work is going on. Due by " + v.rollcall.due + ".") + '</div>';
-  v.machines.filter(x => x.pdiStatus !== "Waiting Parts Head" && x.pdiStatus !== "Waiting Sales Manager").sort((a, b) => (a.bay || "~").localeCompare(b.bay || "~")).forEach(x => {
+  v.machines.filter(x => x.pdiStatus !== "Waiting Parts Head" && x.pdiStatus !== "Waiting Sales Manager" && !wbParked(x)).sort((a, b) => (a.bay || "~").localeCompare(b.bay || "~")).forEach(x => {
     const mn = escHtml(x.machineNumber);
     h += '<div class="card wb-rc" data-mn="' + mn + '"><div><b>' + mn + '</b> <span class="wb-muted">' + escHtml(x.rcNo || "") + ' \u00B7 ' + escHtml(x.model || "") + '</span></div>' +
       '<select class="wb-rc-bay">' + '<option value="">Bay...</option>' + v.bays.map(b => '<option value="' + escHtml(b.code) + '"' + (b.code === x.bay ? " selected" : "") + '>' + escHtml(b.code) + ' – ' + escHtml(b.type) + '</option>').join("") + '</select>' +
