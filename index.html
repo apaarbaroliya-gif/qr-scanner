@@ -1683,9 +1683,11 @@ function renderNotifications(items, builtAt) {
       // Admin approval: only Approve / Reject (value can be edited first)
       const id = it.action.id;
       div.innerHTML = '<h4>' + escHtml(it.title || "") + '</h4>' + (it.detail ? '<p>' + escHtml(it.detail) + '</p>' : '') +
-        (it.action.label ? '<label style="font-size:12px">' + escHtml(it.action.label) + '</label><input type="text" id="ap-val-' + escAttr(id) + '" value="' + escAttr(it.action.value) + '" maxlength="200">' : '') +
+        (it.action.label ? '<label style="font-size:12px">' + escHtml(it.action.label) + (it.action.input === "datetime" ? ' (change it if needed)' : '') + '</label>' +
+          (it.action.input === "datetime" ? '<input type="datetime-local" data-kind="datetime" id="ap-val-' + escAttr(id) + '" value="' + escAttr(apToLocal(it.action.value)) + '">'
+            : '<input type="text" id="ap-val-' + escAttr(id) + '" value="' + escAttr(it.action.value) + '" maxlength="200">') : '') +
         '<div class="sr-row ap-row"><div><button class="btn btn-success" onclick="apDecide(' + escAttr(JSON.stringify(id)) + ',true)">\u2714 Approve</button></div>' +
-        '<div><button class="btn btn-danger" onclick="apDecide(' + escAttr(JSON.stringify(id)) + ',false)">\u2716 Reject</button></div></div>';
+        (it.action.noReject ? '' : '<div><button class="btn btn-danger" onclick="apDecide(' + escAttr(JSON.stringify(id)) + ',false)">\u2716 Reject</button></div>') + '</div>';
       list.appendChild(div);
       return;
     }
@@ -1718,10 +1720,14 @@ function renderNotifications(items, builtAt) {
     list.appendChild(div);
   });
 }
+// "28-12-2026 16:00" <-> "2026-12-28T16:00" (date & time boxes)
+function apToLocal(v) { const m = String(v || "").match(/^(\d{1,2})-(\d{1,2})-(\d{4})\s+(\d{1,2}):(\d{2})$/); return m ? m[3] + "-" + m[2].padStart(2, "0") + "-" + m[1].padStart(2, "0") + "T" + m[4].padStart(2, "0") + ":" + m[5] : ""; }
+function apFromLocal(v) { const m = String(v || "").match(/^(\d{4})-(\d{2})-(\d{2})T(\d{2}):(\d{2})/); return m ? m[3] + "-" + m[2] + "-" + m[1] + " " + m[4] + ":" + m[5] : ""; }
 async function apDecide(id, ok) {
   const body = { id: id, decision: ok ? "approve" : "reject" };
   const inp = document.getElementById("ap-val-" + id);
-  if (inp) body.value = inp.value.trim();
+  if (inp) body.value = inp.dataset.kind === "datetime" ? apFromLocal(inp.value) : inp.value.trim();
+  if (inp && inp.dataset.kind === "datetime" && !body.value) { showToast("Pick the date and time."); return; }
   if (!ok) {
     const r = prompt("Why is it rejected? The sender will see this and correct it.", "");
     if (r === null) return;
@@ -5345,7 +5351,7 @@ function sbLocalView() {
     pending[a.machine] = true;
     if (a.type === "BOOKED") { x.salesStage = "Booked"; x.bookedAt = now; x.doReceived = null; }
     if (a.type === "BOOKING_CANCELLED") { x.salesStage = "RFS"; x.bookedAt = null; x.doReceived = null; }
-    if (a.type === "DO_RECEIVED") { x.doReceived = now; x.rework.forEach(r => { if (r.status === "Waiting for DO") r.status = "Open"; }); }
+    if (a.type === "DO_RECEIVED") { x.doReceived = now; x.deliveryAt = a.deliveryAt || null; x.deliveryStatus = "Waiting Sales Head"; x.rework.forEach(r => { if (r.status === "Waiting for DO") r.status = "Open"; if (a.deliveryAt) r.dueAt = a.deliveryAt; }); }
     if (a.type === "SOLD") { x.salesStage = "Sold"; x.soldAt = now; }
     if (a.type === "REWORK_RAISE") x.rework.push({ type: "(not uploaded)", request: a.text || (a.problems || []).map((p, i) => (i + 1) + ") " + p.text).join("; "),
       problems: a.problems ? JSON.stringify(a.problems) : "", status: "Not uploaded", raisedAt: now });
@@ -5398,7 +5404,8 @@ function renderSalesBoard() {
       h += '<div class="wb-inv" onclick="sbOpenMachine(\'' + escHtml(x.machineNumber) + '\')" style="cursor:pointer"><div>' +
         '<b>' + escHtml(x.machineNumber) + '</b>' + (v.pending[x.machineNumber] ? ' ⏳' : '') + ' <span class="wb-muted">' + escHtml(x.model) + ' · ' + escHtml(x.rcNo) + '</span>' +
         '<div class="wb-muted">' + (since ? g[0] + ' for ' + sbDays(since) : '') +
-        (g[0] === "Booked" ? (x.doReceived ? ' · ✔ DO received' : ' · DO pending') : '') + '</div>' +
+        (g[0] === "Booked" ? (x.doReceived ? ' · ✔ DO received' : ' · DO pending') : '') +
+        (x.deliveryAt && g[0] === "Booked" ? ' · 🚚 delivery ' + escHtml(new Date(x.deliveryAt).toLocaleString("en-IN", { day: "numeric", month: "short", hour: "2-digit", minute: "2-digit" })) + (x.deliveryStatus === "Approved" ? ' ✔' : ' (Sales Head to approve)') : '') + '</div>' +
         (x.stage === "Rework" ? '<div class="wb-rw-tag">🔧 In rework</div>' : x.reworkCheck ? '<div class="wb-rw-tag">\u2714 Rework done - Sales Team to approve (Alerts) \u00B7 Sales Team to collect from the workshop</div>' : open.length ? '<div class="wb-rw-tag">🔧 ' + open.length + ' rework request(s)</div>' : '') +
         '</div><div class="wb-muted">&rsaquo;</div></div>';
     });
@@ -5484,6 +5491,13 @@ async function sbDo(type) {
     const d = await pickDate(mn + " was never booked. Booking date? (often the same day as the delivery)", { max: 0, value: new Date().toISOString().slice(0, 10) });
     if (!d) return;
     act.bookingDate = d;
+  } else if (type === "DO_RECEIVED") {
+    // 22 Dec 2026: expected delivery date & time = the workshop's deadline for the rework; Sales Head approves / changes it
+    const rw = x ? x.rework.filter(r => ["Open", "In Progress", "Waiting for DO", "Not uploaded"].indexOf(r.status) !== -1) : [];
+    const f = await askForm(mn + ": DO received", [{ id: "at", label: "Expected delivery date & time", type: "datetime" }], "Send to Sales Head",
+      rw.length ? "Rework to finish by then: " + rw.map(r => r.request).join(" | ") : "No rework on this machine.");
+    if (!f) return;
+    act.deliveryAt = new Date(f.at).getTime();
   } else if (!confirm(mn + ": " + msg)) return;
   wbQueueAction(act);
   wbCloseSheet();
@@ -5755,7 +5769,8 @@ async function inspDbOp(mode, fn) {
     tx.onerror = () => rej(tx.error);
   });
 }
-async function inspPhotosWaiting() { try { return (await inspDbOp("readonly", s => s.getAll())) || []; } catch (e) { return []; } }
+// (photos of other modules - Consumables / Outside Check - share the store and carry a "mod" field)
+async function inspPhotosWaiting() { try { return ((await inspDbOp("readonly", s => s.getAll())) || []).filter(p => !p.mod); } catch (e) { return []; } }
 
 // ---- open the module ----
 async function openInspectionList(force) {
@@ -6381,13 +6396,15 @@ function pickDate(title, opts) {
 }
 // In-app form (no browser pop-ups - some phones block them). fields: [{ id, label, type: 'choice', options: [..] } | { id, label, type: 'text', min, placeholder }]
 // Resolves { id: value } or null (Cancel).
-function askForm(title, fields, okLabel) {
+function askForm(title, fields, okLabel, note) {
   return new Promise(resolve => {
     const w = document.createElement("div");
     w.className = "pd-wrap";
     const vals = {};
-    w.innerHTML = '<div class="pd-box"><b>' + escHtml(title) + '</b>' + fields.map(f => '<div class="af-q">' + escHtml(f.label) + '</div>' +
-      (f.type === "choice" ? '<div class="af-opts">' + f.options.map(o => '<button type="button" class="btn btn-outline" data-f="' + escAttr(f.id) + '" data-v="' + escAttr(o) + '">' + escHtml(o) + '</button>').join("") + '</div>'
+    const pad = n => String(n).padStart(2, "0"), nowL = (d => d.getFullYear() + "-" + pad(d.getMonth() + 1) + "-" + pad(d.getDate()) + "T" + pad(d.getHours()) + ":" + pad(d.getMinutes()))(new Date());
+    w.innerHTML = '<div class="pd-box"><b>' + escHtml(title) + '</b>' + (note ? '<div class="wb-muted" style="font-size:13px;margin-top:6px">' + escHtml(note) + '</div>' : '') + fields.map(f => '<div class="af-q">' + escHtml(f.label) + '</div>' +
+      (f.type === "datetime" ? '<input type="datetime-local" id="af-' + escAttr(f.id) + '" min="' + nowL + '" value="' + escAttr(f.value || "") + '" style="width:100%;margin-top:6px">' :
+       f.type === "choice" ? '<div class="af-opts">' + f.options.map(o => '<button type="button" class="btn btn-outline" data-f="' + escAttr(f.id) + '" data-v="' + escAttr(o) + '">' + escHtml(o) + '</button>').join("") + '</div>'
         : '<textarea id="af-' + escAttr(f.id) + '" maxlength="300" placeholder="' + escAttr(f.placeholder || "") + '"></textarea>')).join("") +
       '<div class="pd-err" id="af-err"></div><div style="display:flex;gap:8px;margin-top:10px">' +
       '<button class="btn btn-outline" style="margin:0" id="af-no">Cancel</button><button class="btn btn-primary" style="margin:0" id="af-ok">' + escHtml(okLabel || "OK") + '</button></div></div>';
@@ -6401,6 +6418,11 @@ function askForm(title, fields, okLabel) {
     w.querySelector("#af-ok").onclick = () => {
       for (const f of fields) {
         if (f.type === "choice") { if (!vals[f.id]) { w.querySelector("#af-err").textContent = "Answer: " + f.label; return; } }
+        else if (f.type === "datetime") {
+          vals[f.id] = w.querySelector("#af-" + f.id).value;
+          if (!vals[f.id]) { w.querySelector("#af-err").textContent = "Pick: " + f.label; return; }
+          if (new Date(vals[f.id]).getTime() < Date.now()) { w.querySelector("#af-err").textContent = "Pick a time later than now."; return; }
+        }
         else {
           vals[f.id] = w.querySelector("#af-" + f.id).value.trim();
           if ((f.min || 0) > vals[f.id].length) { w.querySelector("#af-err").textContent = "Write: " + f.label; return; }
@@ -8079,28 +8101,94 @@ async function auPhotos(row) {
 
 
 // ============================================================
+// BACKGROUND UPLOADS for Consumables / Outside Check (22 Dec 2026) - like Inspection: everything is saved on the
+// phone first (actions in localStorage, photos in the phone's photo store) and uploaded one by one in the background.
+// ============================================================
+function bgQKey(mod) { return "bgq_" + mod + "_" + currentUser; }
+function bgQ(mod) { try { return JSON.parse(localStorage.getItem(bgQKey(mod)) || "[]"); } catch (e) { return []; } }
+function bgSaveQ(mod, q) { try { localStorage.setItem(bgQKey(mod), JSON.stringify(q)); } catch (e) { showToast("Phone storage full - upload first."); } }
+function bgPush(mod, a) { const q = bgQ(mod); a.cid = a.cid || wbNewId(); q.push(a); bgSaveQ(mod, q); return a; }
+async function bgPhotos(mod) { try { return ((await inspDbOp("readonly", s => s.getAll())) || []).filter(p => p.mod === mod && p.user === currentUser); } catch (e) { return []; } }
+async function bgAddPhoto(rec) { await inspDbOp("readwrite", s => s.put(Object.assign({ clientId: wbNewId(), user: currentUser, takenAt: Date.now() }, rec))); }
+async function bgDelPhoto(cid) { try { await inspDbOp("readwrite", s => s.delete(cid)); } catch (e) { /* gone */ } }
+const bgBusy = {}, bgErrs = { cs: [], oc: [] };
+// runs one module's queue: fn(action) / fnPhoto(photo) return "ok" | "drop:<error>" | "wait" | "offline"
+async function bgRun(mod, fnAction, fnPhoto, after) {
+  if (bgBusy[mod] || !currentUser) return;
+  bgBusy[mod] = true;
+  try {
+    for (let pass = 0; pass < 3; pass++) {
+      let did = false, offline = false;
+      for (const a of bgQ(mod)) {
+        const r = await fnAction(a);
+        if (r === "offline") { offline = true; break; }
+        if (r === "wait") continue;
+        bgSaveQ(mod, bgQ(mod).filter(x => x.cid !== a.cid)); did = true;
+        if (r.indexOf("drop:") === 0) bgErrs[mod].push(r.slice(5));
+      }
+      if (offline) break;
+      for (const p of await bgPhotos(mod)) {
+        const r = await fnPhoto(p);
+        if (r === "offline") { offline = true; break; }
+        if (r === "wait") continue;
+        await bgDelPhoto(p.clientId); did = true;
+        if (r.indexOf("drop:") === 0) bgErrs[mod].push(r.slice(5));
+      }
+      if (offline || !did) break;
+    }
+  } finally { bgBusy[mod] = false; if (after) after(); }
+}
+async function bgCall(action, body) {
+  try { const d = await callApi(action, body); return d; }
+  catch (e) { return null; }   // no connection
+}
+window.addEventListener("online", () => { if (currentUser) { csFlush(); ocFlush(); } });
+setInterval(() => { if (currentUser && navigator.onLine !== false) { if (bgQ("cs").length) csFlush(); if (bgQ("oc").length) ocFlush(); } }, 60000);
+
+// ============================================================
 // CONSUMABLES (22 Dec 2026) - items not in Zoho, 10 a day, max 3 photos
 // ============================================================
-let csPack = null, csTab = "today", csEdit = null, csQ = "", csPhotoFor = null;
+let csPack = null, csTab = "today", csEdit = null, csQ = "", csPhotoFor = null, csPend = {};
 async function openConsumables(force) {
   const al = document.getElementById("alert-cs");
-  const c = pcacheLoad("cs_" + currentUser);
-  if (c && c.v && !force) { csPack = c.v; renderConsumables(); }
-  else if (!csPack) document.getElementById("cs-body").innerHTML = '<div class="notif-empty">Loading...</div>';
+  if (!csPack) { const c = pcacheLoad("cs_" + currentUser); if (c && c.v) csPack = c.v; }
+  await csLoadPend();
+  if (csPack) renderConsumables();
+  else document.getElementById("cs-body").innerHTML = '<div class="notif-empty">Loading...</div>';
+  csFlush();
   try {
     const d = await callApi("getConsumables", {});
-    if (!d.success) { showAlert(al, "error", d.error || "Could not load."); return; }
-    csPack = d; pcacheSave("cs_" + currentUser, d); hideAlert(al); renderConsumables();
-  } catch (e) { if (!csPack) showAlert(al, "error", "No connection."); }
+    if (!d.success) { if (!csPack) showAlert(al, "error", d.error || "Could not load."); return; }
+    csPack = d; pcacheSave("cs_" + currentUser, d); hideAlert(al);
+    if (document.getElementById("screen-cs").classList.contains("active") && !csEdit) renderConsumables();
+  } catch (e) { if (!csPack) showAlert(al, "error", "No connection - opens when you are online once."); }
+}
+async function csLoadPend() { csPend = {}; (await bgPhotos("cs")).forEach(p => { csPend[p.part] = (csPend[p.part] || 0) + 1; }); }
+// the server list + what is still waiting on this phone
+function csView() {
+  const p = csPack;
+  const items = p.items.map(x => Object.assign({}, x));
+  bgQ("cs").forEach(a => {
+    if (a.type === "save") {
+      const old = a.original ? items.find(x => x.name === a.original) : null;
+      if (old) Object.assign(old, a.item, { pending: true });
+      else if (!items.some(x => x.name === a.item.name)) items.unshift(Object.assign({ photos: 0, added: p.today, by: currentUser, low: false }, a.item, { pending: true }));
+    } else if (a.type === "qty") { const x = items.find(i => i.name === a.name); if (x) { x.curQty = a.qty; x.pending = true; } }
+  });
+  items.forEach(x => {
+    if (csPend[x.name]) { x.photos = (x.photos || 0) + csPend[x.name]; x.pending = true; }
+    x.low = x.minQty !== "" && x.minQty !== undefined && x.curQty !== "" && Number(x.curQty) <= Number(x.minQty);
+  });
+  return items;
 }
 function csCard(x) {
   const p = csPack;
-  return '<div class="card sr-card' + (x.low ? ' pr-late' : '') + '"><div><b>' + escHtml(x.name) + '</b> <span class="wb-muted">' + escHtml([x.category, x.brand].filter(String).join(" · ")) + '</span></div>' +
-    '<div class="au-grid"><div><span>Now</span><b class="' + (x.low ? 'wb-cant' : '') + '">' + escHtml(String(x.curQty)) + ' ' + escHtml(x.unit) + '</b></div><div><span>Last buy</span><b>Rs ' + escHtml(x.price || "-") + '</b></div><div><span>Bought</span><b>' + escHtml(String(x.buyQty || "-")) + '</b></div></div>' +
+  return '<div class="card sr-card' + (x.low ? ' pr-late' : '') + '"><div><b>' + escHtml(x.name) + '</b>' + (x.pending ? ' <span title="waiting to upload">⏳</span>' : '') + ' <span class="wb-muted">' + escHtml([x.category, x.brand].filter(Boolean).join(" · ")) + '</span></div>' +
+    '<div class="au-grid"><div><span>Now</span><b class="' + (x.low ? 'wb-cant' : '') + '">' + escHtml(String(x.curQty)) + ' ' + escHtml(x.unit || "") + '</b></div><div><span>Last buy</span><b>Rs ' + escHtml(String(x.price || "-")) + '</b></div><div><span>Bought</span><b>' + escHtml(String(x.buyQty || "-")) + '</b></div></div>' +
     '<div class="wb-muted" style="font-size:12px">' + escHtml([x.location, x.rack && "rack " + x.rack, x.bin && "bin " + x.bin].filter(Boolean).join(" · ")) +
     (x.buyDate ? ' · bought ' + escHtml(fmtDay(x.buyDate)) : '') + (x.vendor1 ? ' · ' + escHtml(x.vendor1) + (x.vendor2 ? ' / ' + escHtml(x.vendor2) : '') : '') +
-    (x.minQty !== "" ? ' · min ' + escHtml(String(x.minQty)) : '') + (x.reorder !== "" ? ' · reorder ' + escHtml(String(x.reorder)) : '') + (x.gst ? ' · GST ' + escHtml(x.gst) : '') + (x.hsn ? ' · HSN ' + escHtml(x.hsn) : '') + '</div>' +
-    '<div class="wb-muted" style="font-size:11px">' + escHtml(who(x.by)) + (x.added ? ' · added ' + escHtml(fmtDay(x.added)) : '') + '</div>' +
+    (x.minQty !== "" && x.minQty !== undefined ? ' · min ' + escHtml(String(x.minQty)) : '') + (x.reorder !== "" && x.reorder !== undefined ? ' · reorder ' + escHtml(String(x.reorder)) : '') + (x.gst ? ' · GST ' + escHtml(x.gst) : '') + (x.hsn ? ' · HSN ' + escHtml(x.hsn) : '') + '</div>' +
+    '<div class="wb-muted" style="font-size:11px">' + escHtml(who(x.by || "")) + (x.added ? ' · added ' + escHtml(fmtDay(x.added)) : '') + '</div>' +
     (p.canAdd ? '<div style="display:flex;gap:6px;margin-top:6px"><button class="btn btn-outline wb-small" style="margin:0 !important;width:auto' + (x.photos ? '' : ';border-color:var(--danger,#c0392b)') + '" onclick="csPhotos(' + escAttr(JSON.stringify(x.name)) + ')">📷 ' + x.photos + '/' + p.maxPhotos + '</button>' +
       '<button class="btn btn-outline wb-small" style="margin:0 !important;width:auto" onclick="csQty(' + escAttr(JSON.stringify(x.name)) + ')">Update qty</button>' +
       '<button class="btn btn-outline wb-small" style="margin:0 !important;width:auto" onclick="csOpenForm(' + escAttr(JSON.stringify(x.name)) + ')">Edit</button></div>'
@@ -8108,30 +8196,34 @@ function csCard(x) {
 }
 function renderConsumables() {
   const p = csPack;
+  if (!p) return;
   if (csEdit) { renderCsForm(); return; }
-  const todays = p.items.filter(x => x.added === p.today), low = p.items.filter(x => x.low);
+  const items = csView();
+  const todays = items.filter(x => x.added === p.today), low = items.filter(x => x.low);
+  const noPh = todays.filter(x => !x.photos).length;
+  const waiting = bgQ("cs").length + Object.values(csPend).reduce((a, b) => a + b, 0);
   let h = '<div class="wb-muted">' + (p.workday ? 'Add consumables that are <b>not in Zoho</b> - ' + p.perDay + ' a day, each with 1-' + p.maxPhotos + ' photos.' : 'Sunday / holiday - no target today.') + '</div>';
+  if (waiting) h += '<div class="wb-muted" style="margin-top:4px">⏳ ' + waiting + ' waiting to upload - saved on this phone, uploading in the background.</div>';
+  if (bgErrs.cs.length) h += '<div class="alert alert-error show" style="white-space:pre-line">Not saved on the server:\n' + bgErrs.cs.map(escHtml).join("\n") + '<br><a href="#" onclick="event.preventDefault();bgErrs.cs=[];renderConsumables()">OK</a></div>';
   h += '<div class="est-totals"><div><span>Added today</span><b class="' + (p.workday && todays.length < p.perDay ? 'wb-cant' : 'im-ok') + '">' + todays.length + ' / ' + p.perDay + '</b></div>' +
-    '<div><span>No photo</span><b class="' + (p.todayNoPhoto ? 'wb-cant' : '') + '">' + p.todayNoPhoto + '</b></div><div><span>Low stock</span><b class="' + (low.length ? 'wb-cant' : '') + '">' + low.length + '</b></div></div>';
+    '<div><span>No photo</span><b class="' + (noPh ? 'wb-cant' : '') + '">' + noPh + '</b></div><div><span>Low stock</span><b class="' + (low.length ? 'wb-cant' : '') + '">' + low.length + '</b></div></div>';
   if (p.canAdd) h += '<button class="btn btn-primary" onclick="csOpenForm(null)">+ Add consumable</button>';
-  h += '<div class="wb-seg" style="margin:8px 0">' + [["today", "Today (" + todays.length + ")"], ["all", "All (" + p.items.length + ")"], ["low", "Low stock (" + low.length + ")"]]
+  h += '<div class="wb-seg" style="margin:8px 0">' + [["today", "Today (" + todays.length + ")"], ["all", "All (" + items.length + ")"], ["low", "Low stock (" + low.length + ")"]]
     .map(t => '<button class="' + (csTab === t[0] ? "on" : "") + '" onclick="csTab=\'' + t[0] + '\';renderConsumables()">' + t[1] + '</button>').join("") + '</div>';
-  let list = csTab === "today" ? todays : csTab === "low" ? low : p.items;
-  if (csTab === "all") {
-    h += '<input type="search" id="cs-q" placeholder="Search name, category, location..." value="' + escAttr(csQ) + '" oninput="csQ=this.value;csRenderList()">';
-  }
+  if (csTab === "all") h += '<input type="search" id="cs-q" placeholder="Search name, category, location..." value="' + escAttr(csQ) + '" oninput="csQ=this.value;csRenderList()">';
   h += '<div id="cs-list"></div>';
   document.getElementById("cs-body").innerHTML = h;
   csRenderList();
 }
 function csRenderList() {
-  const p = csPack;
-  let list = csTab === "today" ? p.items.filter(x => x.added === p.today) : csTab === "low" ? p.items.filter(x => x.low) : p.items;
+  const p = csPack, items = csView();
+  let list = csTab === "today" ? items.filter(x => x.added === p.today) : csTab === "low" ? items.filter(x => x.low) : items;
   if (csTab === "all" && csQ.trim()) { const w = csQ.trim().toUpperCase().split(/\s+/); list = list.filter(x => { const t = [x.name, x.category, x.brand, x.location, x.rack, x.bin].join(" ").toUpperCase(); return w.every(k => t.includes(k)); }); }
-  document.getElementById("cs-list").innerHTML = list.length ? list.slice(0, 150).map(csCard).join("") : '<div class="notif-empty">' + (csTab === "today" ? "Nothing added today yet." : "Nothing here.") + '</div>';
+  const el = document.getElementById("cs-list");
+  if (el) el.innerHTML = list.length ? list.slice(0, 150).map(csCard).join("") : '<div class="notif-empty">' + (csTab === "today" ? "Nothing added today yet." : "Nothing here.") + '</div>';
 }
 function csOpenForm(name) {
-  const x = name ? csPack.items.find(i => i.name === name) : null;
+  const x = name ? csView().find(i => i.name === name) : null;
   csEdit = { original: x ? x.name : "", v: x ? Object.assign({}, x) : { buyDate: csPack.today } };
   renderCsForm(); window.scrollTo(0, 0);
 }
@@ -8157,55 +8249,80 @@ function renderCsForm() {
     '<button class="btn btn-primary" style="margin:0" onclick="csSave()">Save</button></div></div>';
   document.getElementById("cs-body").innerHTML = h;
 }
-async function csSave() {
+function csSave() {
   const p = csPack, item = {};
   for (const f of p.fields) {
     const el = document.getElementById("csf-" + f.key); item[f.key] = el ? el.value.trim() : "";
     if (f.req && !item[f.key]) { showToast("Fill in: " + f.label); el && el.focus(); return; }
+    if (f.type === "num" && item[f.key] !== "" && (isNaN(Number(item[f.key])) || Number(item[f.key]) < 0)) { showToast(f.label + ": type a number."); el && el.focus(); return; }
   }
+  if (item.buyDate > p.today) { showToast("The purchase date cannot be in the future."); return; }
   item.name = item.name.toUpperCase().replace(/\s+/g, " ");
-  if (!csEdit.original && p.allNames.some(n => n.toUpperCase() === item.name)) { showToast('"' + item.name + '" is already in the Parts Master.'); return; }
-  showBusyOverlay();
-  try {
-    const d = await callApi("saveConsumable", { item: item, original: csEdit.original });
-    if (!d.success) { showToast(d.error || "Not saved."); return; }
-    const isNew = !csEdit.original;
-    csPack = d; pcacheSave("cs_" + currentUser, d); csEdit = null; csTab = "today"; renderConsumables(); loadNotifications(true);
-    showToast("✔ Saved." + (isNew ? " Now add the photos." : ""));
-    if (isNew) csPhotos(d.saved);
-  } catch (e) { showToast("No connection - not saved."); }
-  finally { hideBusyOverlay(); }
+  const orig = csEdit.original;
+  const clash = p.allNames.some(n => n.toUpperCase() === item.name) || csView().some(x => x.name === item.name);
+  if (clash && item.name !== orig) { showToast('"' + item.name + '" is already in the Parts Master.'); return; }
+  bgPush("cs", { type: "save", item: item, original: orig });
+  csEdit = null; csTab = "today"; renderConsumables();
+  showToast("✔ Saved on the phone - uploading." + (orig ? "" : " Now add the photos."));
+  csFlush();
+  if (!orig) csPhotos(item.name);
 }
 async function csQty(name) {
-  const x = csPack.items.find(i => i.name === name);
+  const x = csView().find(i => i.name === name);
   const f = await askForm(name, [{ id: "q", label: "Current quantity" + (x && x.unit ? " (" + x.unit + ")" : "") + " - now " + (x ? x.curQty : ""), type: "text", min: 1 }], "Save");
   if (!f) return;
   if (isNaN(Number(f.q)) || Number(f.q) < 0) { showToast("Type a number."); return; }
-  showBusyOverlay();
-  try {
-    const d = await callApi("updateConsumableQty", { name: name, qty: Number(f.q) });
-    if (!d.success) { showToast(d.error || "Not saved."); return; }
-    csPack = d; pcacheSave("cs_" + currentUser, d); renderConsumables(); showToast("✔ Quantity saved.");
-  } catch (e) { showToast("No connection."); }
-  finally { hideBusyOverlay(); }
+  bgPush("cs", { type: "qty", name: name, qty: Number(f.q) });
+  renderConsumables(); showToast("✔ Saved - uploading."); csFlush();
 }
-// photo manager (shared by Consumables): take / view / remove, max 3
+function csFlush() {
+  return bgRun("cs", async a => {
+    const pendingSave = a.type === "qty" && bgQ("cs").some(b => b.type === "save" && b.item.name === a.name && b.cid !== a.cid);
+    if (pendingSave) return "wait";
+    const d = a.type === "save" ? await bgCall("saveConsumable", { item: a.item, original: a.original, clientId: a.cid })
+      : await bgCall("updateConsumableQty", { name: a.name, qty: a.qty });
+    if (!d) return "offline";
+    if (!d.success) return "drop:" + (a.item ? a.item.name : a.name) + " - " + (d.error || "not saved");
+    if (d.items) { csPack = d; pcacheSave("cs_" + currentUser, d); }
+    return "ok";
+  }, async ph => {
+    if (bgQ("cs").some(a => a.type === "save" && a.item.name === ph.part)) return "wait";   // the item is not on the server yet
+    const d = await bgCall("uploadConsumablePhoto", { part: ph.part, base64: ph.base64, clientId: ph.clientId });
+    if (!d) return "offline";
+    if (!d.success) return "drop:photo of " + ph.part + " - " + (d.error || "not saved");
+    const x = csPack && csPack.items.find(i => i.name === ph.part); if (x) x.photos = (d.photos || []).length;
+    return "ok";
+  }, async () => {
+    await csLoadPend();
+    if (csPack) pcacheSave("cs_" + currentUser, csPack);
+    if (document.getElementById("screen-cs").classList.contains("active") && !csEdit) renderConsumables();
+    if (document.getElementById("cs-ph-ov")) csPhotoRender(csPhotoServer);
+    if (bgErrs.cs.length) showToast("Some consumables were not saved - see the list.");
+    loadNotifications(true);
+  });
+}
+// photo manager: server photos + photos still on the phone, max 3
+let csPhotoServer = null;
 async function csPhotos(name) {
-  csPhotoFor = name;
+  csPhotoFor = name; csPhotoServer = null;
   let ov = document.getElementById("cs-ph-ov");
   if (!ov) { ov = document.createElement("div"); ov.id = "cs-ph-ov"; ov.className = "pd-wrap"; document.body.appendChild(ov); }
-  ov.innerHTML = '<div class="pd-box"><b>' + escHtml(name) + '</b><div class="notif-empty">Loading photos...</div></div>';
-  try { const r = await callApi("getConsumablePhotos", { part: name }); csPhotoRender(r); }
-  catch (e) { ov.querySelector(".notif-empty").textContent = "No connection."; }
+  csPhotoRender(null);
+  const onServer = csPack.items.some(x => x.name === name) && csPack.items.find(x => x.name === name).photos > 0;
+  if (onServer) { const r = await bgCall("getConsumablePhotos", { part: name }); if (r && r.success && csPhotoFor === name) { csPhotoServer = r; csPhotoRender(r); } }
 }
-function csPhotoRender(r) {
+async function csPhotoRender(r) {
   const ov = document.getElementById("cs-ph-ov"); if (!ov) return;
-  const p = csPack, ph = (r && r.photos) || [];
-  ov.innerHTML = '<div class="pd-box"><b>' + escHtml(csPhotoFor) + '</b> <span class="wb-muted">' + ph.length + '/' + p.maxPhotos + ' photos</span>' +
-    '<div class="cs-ph">' + ph.map(x => '<div><img src="' + x.dataUrl + '">' + (p.canAdd ? '<button class="btn btn-danger wb-small" onclick="csPhotoDel(' + escAttr(JSON.stringify(x.id)) + ')">✕</button>' : '') + '</div>').join("") + '</div>' +
-    (r && !r.success ? '<div class="pd-err">' + escHtml(r.error || "") + '</div>' : '') +
-    '<div style="display:flex;gap:8px;margin-top:10px"><button class="btn btn-outline" style="margin:0" onclick="document.getElementById(\'cs-ph-ov\').remove();openConsumables(true)">Done</button>' +
-    (p.canAdd && ph.length < p.maxPhotos ? '<button class="btn btn-primary" style="margin:0" onclick="csTakePhoto()">📷 Take photo</button>' : '') + '</div></div>';
+  const p = csPack, srv = (r && r.photos) || [];
+  const loc = (await bgPhotos("cs")).filter(x => x.part === csPhotoFor);
+  const x = csView().find(i => i.name === csPhotoFor);
+  const total = Math.max(srv.length + loc.length, x ? x.photos : 0);
+  ov.innerHTML = '<div class="pd-box"><b>' + escHtml(csPhotoFor) + '</b> <span class="wb-muted">' + total + '/' + p.maxPhotos + ' photos</span>' +
+    '<div class="cs-ph">' + srv.map(x => '<div><img src="' + x.dataUrl + '">' + (p.canAdd ? '<button class="btn btn-danger wb-small" onclick="csPhotoDel(' + escAttr(JSON.stringify(x.id)) + ')">✕</button>' : '') + '</div>').join("") +
+    loc.map(x => '<div><img src="data:image/jpeg;base64,' + x.base64 + '" style="opacity:.75"><span style="position:absolute;left:4px;bottom:2px">⏳</span></div>').join("") + '</div>' +
+    (!r && x && x.photos > loc.length ? '<div class="wb-muted" style="font-size:12px">Loading saved photos...</div>' : '') +
+    '<div style="display:flex;gap:8px;margin-top:10px"><button class="btn btn-outline" style="margin:0" onclick="document.getElementById(\'cs-ph-ov\').remove();renderConsumables()">Done</button>' +
+    (p.canAdd && total < p.maxPhotos ? '<button class="btn btn-primary" style="margin:0" onclick="csTakePhoto()">📷 Take photo</button>' : '') + '</div></div>';
 }
 function csTakePhoto() {
   let inp = document.getElementById("cs-cam");
@@ -8214,85 +8331,113 @@ function csTakePhoto() {
 }
 async function csPhotoChosen(inp) {
   const f = inp.files && inp.files[0]; if (!f || !csPhotoFor) return;
-  showBusyOverlay();
   try {
     const b64 = await inspCompress(f);
-    const r = await callApi("uploadConsumablePhoto", { part: csPhotoFor, base64: b64, clientId: wbNewId() });
-    if (!r.success) showToast(r.error || "Photo not saved.");
-    csPhotoRender(r.success ? r : Object.assign({ photos: [] }, r));
-    if (r.success) { const x = csPack.items.find(i => i.name === csPhotoFor); if (x) x.photos = r.photos.length; showToast("Photo saved."); }
-  } catch (e) { showToast("No connection - take the photo again."); }
-  finally { hideBusyOverlay(); }
+    await bgAddPhoto({ mod: "cs", part: csPhotoFor, base64: b64 });
+    await csLoadPend();
+    csPhotoRender(csPhotoServer); showToast("Photo saved on the phone - uploading.");
+    csFlush();
+  } catch (e) { showToast("Could not read the photo: " + e.message); }
 }
 async function csPhotoDel(id) {
   if (!confirm("Remove this photo?")) return;
-  showBusyOverlay();
-  try { const r = await callApi("deleteConsumablePhoto", { part: csPhotoFor, fileId: id }); if (!r.success) showToast(r.error || "Not removed."); else csPhotoRender(r); }
-  catch (e) { showToast("No connection."); } finally { hideBusyOverlay(); }
+  const r = await bgCall("deleteConsumablePhoto", { part: csPhotoFor, fileId: id });
+  if (!r) { showToast("No connection - try again online."); return; }
+  if (!r.success) { showToast(r.error || "Not removed."); return; }
+  csPhotoServer = r; const x = csPack.items.find(i => i.name === csPhotoFor); if (x) x.photos = r.photos.length;
+  csPhotoRender(r);
 }
 
 // ============================================================
-// OUTSIDE CHECK (22 Dec 2026) - big items outside the store, counted every day
+// OUTSIDE CHECK (22 Dec 2026) - big items outside the store, counted once in every 2-day check
 // ============================================================
-let ocPack = null, ocTab = "todo", ocPhotoId = null, ocChk = null;
+let ocPack = null, ocTab = "todo", ocPhotoId = null, ocChk = null, ocPend = {};
 async function openOutside(force) {
   const al = document.getElementById("alert-oc");
-  const c = pcacheLoad("oc_" + currentUser);
-  if (c && c.v && !force) { ocPack = c.v; renderOutside(); }
-  else if (!ocPack) document.getElementById("oc-body").innerHTML = '<div class="notif-empty">Loading...</div>';
+  if (!ocPack) { const c = pcacheLoad("oc_" + currentUser); if (c && c.v) ocPack = c.v; }
+  await ocLoadPend();
+  if (ocPack) renderOutside();
+  else document.getElementById("oc-body").innerHTML = '<div class="notif-empty">Loading...</div>';
+  ocFlush();
   try {
     const d = await callApi("getOutsideCheck", {});
-    if (!d.success) { showAlert(al, "error", d.error || "Could not load."); return; }
-    ocPack = d; pcacheSave("oc_" + currentUser, d); hideAlert(al); renderOutside();
-  } catch (e) { if (!ocPack) showAlert(al, "error", "No connection."); }
+    if (!d.success) { if (!ocPack) showAlert(al, "error", d.error || "Could not load."); return; }
+    ocPack = d; pcacheSave("oc_" + currentUser, d); hideAlert(al);
+    if (document.getElementById("screen-oc").classList.contains("active")) ocRenderKeep();
+  } catch (e) { if (!ocPack) showAlert(al, "error", "No connection - opens when you are online once."); }
+}
+async function ocLoadPend() { ocPend = {}; (await bgPhotos("oc")).forEach(p => { ocPend[p.ocId] = (ocPend[p.ocId] || 0) + 1; }); }
+function ocView() {
+  const p = ocPack;
+  const items = p.items.map(x => Object.assign({}, x, { today: x.today ? Object.assign({}, x.today) : null }));
+  bgQ("oc").forEach(a => {
+    if (a.type === "add" && !items.some(x => x.id === a.id)) items.unshift({ id: a.id, name: a.name, location: a.location || "", status: "Waiting Parts Head", zohoItems: [], zohoQty: null, zohoMissing: [], createdBy: currentUser, createdAt: a.at, today: null, last: null, pending: true });
+    if (a.type === "count") { const x = items.find(i => i.id === a.id); if (x) { x.today = Object.assign(x.today || { photos: 0 }, { status: "Done", qty: a.qty, by: currentUser, at: a.at, diff: null }); x.pending = true; } }
+  });
+  items.forEach(x => { if (ocPend[x.id]) { x.today = x.today || { status: "Photos", photos: 0 }; x.today.photos += ocPend[x.id]; x.pending = true; } });
+  return items;
 }
 function ocInfo(x) {
-  return '<div class="au-grid"><div><span>Zoho</span><b>' + (x.zohoQty === null ? '-' : x.zohoQty) + '</b></div>' +
+  return '<div class="au-grid"><div><span>Zoho</span><b>' + (x.zohoQty === null || x.zohoQty === undefined ? '-' : x.zohoQty) + '</b></div>' +
     '<div><span>Last count</span><b>' + (x.last ? x.last.qty : '-') + '</b></div>' +
-    '<div><span>Photos today</span><b>' + (x.today ? x.today.photos : 0) + '/' + ocPack.maxPhotos + '</b></div></div>' +
+    '<div><span>Photos</span><b>' + (x.today ? x.today.photos : 0) + '/' + ocPack.maxPhotos + '</b></div></div>' +
     (x.last ? '<div class="wb-muted" style="font-size:11px">last counted ' + escHtml(fmtDay(x.last.date)) + '</div>' : '') +
     (x.status !== "Checked" ? '<div class="wb-muted" style="font-size:11px">⏳ Parts Head to check the name and match Zoho</div>' : '<div class="wb-muted" style="font-size:11px">Zoho: ' + escHtml(x.zohoItems.join(" + ")) + '</div>');
 }
+// keep typed quantities when the list is drawn again
+function ocRenderKeep() {
+  const keep = {}; document.querySelectorAll('[id^="ocq-"]').forEach(e => { if (e.value) keep[e.id] = e.value; });
+  const n = {}; document.querySelectorAll('[id^="ocn-"]').forEach(e => { n[e.id] = e.value; });
+  renderOutside();
+  Object.keys(keep).forEach(id => { const e = document.getElementById(id); if (e) e.value = keep[id]; });
+  Object.keys(n).forEach(id => { const e = document.getElementById(id); if (e) e.value = n[id]; });
+}
 function renderOutside() {
   const p = ocPack;
-  const todo = p.items.filter(x => !(x.today && x.today.status === "Done")), done = p.items.filter(x => x.today && x.today.status === "Done");
-  const chk = p.items.filter(x => x.status !== "Checked");
-  let h = '<div class="wb-muted">' + (p.workday ? 'Count every outside item today: 1-' + p.maxPhotos + ' photos, then the quantity.' : 'Sunday / holiday - no count today.') + '</div>';
+  if (!p) return;
+  const items = ocView();
+  const todo = items.filter(x => !(x.today && x.today.status === "Done")), done = items.filter(x => x.today && x.today.status === "Done");
+  const chk = items.filter(x => x.status !== "Checked");
+  const cyc = p.cycle || { start: p.today, end: p.today, last: p.today };
+  const waiting = bgQ("oc").length + Object.values(ocPend).reduce((a, b) => a + b, 0);
+  let h = '<div class="wb-muted">' + (p.workday ? 'Count every outside item once in this 2-day check (' + escHtml(fmtDay(cyc.start)) + ' - ' + escHtml(fmtDay(cyc.end)) + '): 1-' + p.maxPhotos + ' photos, then the quantity. Finish by <b>' + escHtml(fmtDay(cyc.last)) + '</b>.' : 'Sunday / holiday - no count today.') + '</div>';
+  if (waiting) h += '<div class="wb-muted" style="margin-top:4px">⏳ ' + waiting + ' waiting to upload - saved on this phone, uploading in the background.</div>';
+  if (bgErrs.oc.length) h += '<div class="alert alert-error show" style="white-space:pre-line">Not saved on the server:\n' + bgErrs.oc.map(escHtml).join("\n") + '<br><a href="#" onclick="event.preventDefault();bgErrs.oc=[];renderOutside()">OK</a></div>';
   h += '<div class="est-totals"><div><span>To count</span><b class="' + (p.workday && todo.length ? 'wb-cant' : '') + '">' + (p.workday ? todo.length : 0) + '</b></div><div><span>Counted</span><b>' + done.length + '</b></div>' +
     '<div><span>To check (PH)</span><b class="' + (chk.length ? 'wb-cant' : '') + '">' + chk.length + '</b></div></div>';
   const tabs = [["todo", "To count (" + (p.workday ? todo.length : 0) + ")"], ["done", "Counted (" + done.length + ")"]];
   if (p.canCheck) tabs.push(["check", "To check (" + chk.length + ")"]);
-  tabs.push(["all", "All items (" + p.items.length + ")"]);
+  tabs.push(["all", "All items (" + items.length + ")"]);
   h += '<div class="wb-seg" style="margin:8px 0">' + tabs.map(t => '<button class="' + (ocTab === t[0] ? "on" : "") + '" onclick="ocTab=\'' + t[0] + '\';renderOutside()">' + t[1] + '</button>').join("") + '</div>';
   if (ocTab === "todo") {
     if (p.canFill) h += '<button class="btn btn-outline" onclick="ocAdd()">+ New outside item</button>';
     if (!p.workday) h += '<div class="notif-empty">No count today.</div>';
-    else if (!todo.length) h += '<div class="notif-empty">✅ Everything counted today.</div>';
+    else if (!todo.length) h += '<div class="notif-empty">✅ Everything counted in this 2-day check.</div>';
     else todo.forEach(x => {
       const ph = x.today ? x.today.photos : 0;
-      h += '<div class="card sr-card' + (x.status !== "Checked" ? ' pr-late' : '') + '"><div><b>' + escHtml(x.name) + '</b> <span class="wb-muted">' + escHtml(x.location) + '</span></div>' + ocInfo(x);
-      if (p.canFill) h += '<div style="display:flex;gap:6px;align-items:center;margin-top:8px"><button class="btn btn-outline wb-small" style="margin:0 !important;width:auto" onclick="ocTakePhoto(' + escAttr(JSON.stringify(x.id)) + ')">📷 ' + ph + '/' + p.maxPhotos + '</button>' +
+      h += '<div class="card sr-card' + (x.status !== "Checked" ? ' pr-late' : '') + '"><div><b>' + escHtml(x.name) + '</b>' + (x.pending ? ' ⏳' : '') + ' <span class="wb-muted">' + escHtml(x.location || "") + '</span></div>' + ocInfo(x);
+      if (p.canFill) h += '<div style="display:flex;gap:6px;align-items:center;margin-top:8px"><button class="btn btn-outline wb-small" style="margin:0 !important;width:auto"' + (ph >= p.maxPhotos ? ' disabled' : '') + ' onclick="ocTakePhoto(' + escAttr(JSON.stringify(x.id)) + ')">📷 ' + ph + '/' + p.maxPhotos + '</button>' +
         '<input type="number" inputmode="decimal" min="0" id="ocq-' + escAttr(x.id) + '" placeholder="Qty counted" style="margin:0;flex:1">' +
         '<button class="btn btn-success wb-small" style="margin:0 !important;width:auto"' + (ph ? '' : ' disabled') + ' onclick="ocSave(' + escAttr(JSON.stringify(x.id)) + ')">Save</button></div>' +
         (ph ? '' : '<div class="wb-muted" style="font-size:11px">Take at least 1 photo, then the quantity.</div>');
       h += '</div>';
     });
   } else if (ocTab === "done") {
-    if (!done.length) h += '<div class="notif-empty">Nothing counted today yet.</div>';
+    if (!done.length) h += '<div class="notif-empty">Nothing counted in this 2-day check yet.</div>';
     done.forEach(x => {
       const d = x.today.diff;
-      h += '<div class="card sr-card' + (d ? ' pr-late' : '') + '"><div><b>' + escHtml(x.name) + '</b></div><div class="au-grid"><div><span>Counted</span><b>' + x.today.qty + '</b></div><div><span>Zoho</span><b>' + (x.zohoQty === null ? '-' : x.zohoQty) + '</b></div>' +
+      h += '<div class="card sr-card' + (d ? ' pr-late' : '') + '"><div><b>' + escHtml(x.name) + '</b>' + (x.pending ? ' ⏳' : '') + '</div><div class="au-grid"><div><span>Counted</span><b>' + x.today.qty + '</b></div><div><span>Zoho</span><b>' + (x.zohoQty === null || x.zohoQty === undefined ? '-' : x.zohoQty) + '</b></div>' +
         '<div><span>Difference</span><b class="' + (d ? 'wb-cant' : 'im-ok') + '">' + (d === null || d === undefined ? '-' : (d > 0 ? '+' : '') + d) + '</b></div></div>' +
-        '<div class="wb-muted" style="font-size:11px">' + escHtml(who(x.today.by)) + ' · ' + auFmt(x.today.at) + (d ? ' · sent to Parts Issues' : '') + '</div>' +
-        '<a href="#" onclick="event.preventDefault();ocPhotos(' + escAttr(JSON.stringify(x.id)) + ')">📷 ' + x.today.photos + ' photo(s)</a></div>';
+        '<div class="wb-muted" style="font-size:11px">' + escHtml(who(x.today.by || "")) + (x.today.at ? ' · ' + auFmt(x.today.at) : '') + (d ? ' · sent to Parts Issues' : '') + (x.pending ? ' · uploading' : '') + '</div>' +
+        (x.pending ? '' : '<a href="#" onclick="event.preventDefault();ocPhotos(' + escAttr(JSON.stringify(x.id)) + ')">📷 ' + x.today.photos + ' photo(s)</a>') + '</div>';
     });
   } else if (ocTab === "check") {
     if (!chk.length) h += '<div class="notif-empty">✅ No new item to check.</div>';
-    chk.forEach(x => { h += ocCheckCard(x); });
+    chk.forEach(x => { h += x.pending ? '<div class="card sr-card"><b>' + escHtml(x.name) + '</b> ⏳ <span class="wb-muted">still uploading from the phone</span></div>' : ocCheckCard(x); });
   } else {
-    h += p.items.map(x => '<div class="wb-inv"><div><b>' + escHtml(x.name) + '</b> <span class="wb-muted">' + escHtml(x.location) + '</span><div class="wb-muted">' + (x.status === "Checked" ? 'Zoho: ' + escHtml(x.zohoItems.join(" + ")) + ' (' + x.zohoQty + ')' : '⏳ waiting Parts Head') +
-      (x.last ? ' · last count ' + x.last.qty + ' on ' + escHtml(fmtDay(x.last.date)) : '') + '</div>' + (p.canCheck ? '<a href="#" onclick="event.preventDefault();ocTab=\'check\';ocChk=' + escAttr(JSON.stringify(x.id)) + ';renderOutside()">Edit name / Zoho items</a>' : '') + '</div></div>').join("") || '<div class="notif-empty">No outside item yet.</div>';
-    if (ocChk) { const x = p.items.find(i => i.id === ocChk); if (x && x.status === "Checked") { h += '<div class="wb-section">Edit</div>' + ocCheckCard(x); } }
+    h += items.map(x => '<div class="wb-inv"><div><b>' + escHtml(x.name) + '</b> <span class="wb-muted">' + escHtml(x.location || "") + '</span><div class="wb-muted">' + (x.status === "Checked" ? 'Zoho: ' + escHtml(x.zohoItems.join(" + ")) + ' (' + x.zohoQty + ')' : '⏳ waiting Parts Head') +
+      (x.last ? ' · last count ' + x.last.qty + ' on ' + escHtml(fmtDay(x.last.date)) : '') + '</div>' + (p.canCheck && !x.pending ? '<a href="#" onclick="event.preventDefault();ocChk=' + escAttr(JSON.stringify(x.id)) + ';renderOutside()">Edit name / Zoho items</a>' : '') + '</div></div>').join("") || '<div class="notif-empty">No outside item yet.</div>';
+    if (ocChk) { const x = items.find(i => i.id === ocChk); if (x && x.status === "Checked") { h += '<div class="wb-section">Edit</div>' + ocCheckCard(x); } }
   }
   document.getElementById("oc-body").innerHTML = h;
 }
@@ -8300,7 +8445,7 @@ const ocPicked = {};
 function ocCheckCard(x) {
   if (!ocPicked[x.id]) ocPicked[x.id] = x.zohoItems.slice();
   const sel = ocPicked[x.id];
-  return '<div class="card sr-card cs-form"><div class="wb-muted" style="font-size:12px">Added by ' + escHtml(who(x.createdBy)) + (x.createdAt ? ' · ' + auFmt(x.createdAt) : '') + (x.location ? ' · ' + escHtml(x.location) : '') + '</div>' +
+  return '<div class="card sr-card cs-form"><div class="wb-muted" style="font-size:12px">Added by ' + escHtml(who(x.createdBy || "")) + (x.createdAt ? ' · ' + auFmt(x.createdAt) : '') + (x.location ? ' · ' + escHtml(x.location) : '') + '</div>' +
     '<label>Common name</label><input type="text" id="ocn-' + escAttr(x.id) + '" value="' + escAttr(x.name) + '" style="text-transform:uppercase">' +
     '<label>Zoho item(s) - one or more</label><div id="ocsel-' + escAttr(x.id) + '">' + sel.map((n, i) => '<span class="oc-chip">' + escHtml(n) + '<b onclick="ocUnpick(' + escAttr(JSON.stringify(x.id)) + ',' + i + ')">✕</b></span>').join("") + (sel.length ? '' : '<span class="wb-muted">none yet</span>') + '</div>' +
     '<div style="display:flex;gap:6px;margin-top:6px"><input type="search" id="ocs-' + escAttr(x.id) + '" placeholder="Search Zoho item..." style="margin:0;flex:1" onkeydown="if(event.key===\'Enter\')ocSearch(' + escAttr(JSON.stringify(x.id)) + ')">' +
@@ -8311,21 +8456,19 @@ function ocCheckCard(x) {
 async function ocSearch(id) {
   const q = document.getElementById("ocs-" + id).value.trim(); if (q.length < 2) { showToast("Type at least 2 letters."); return; }
   const box = document.getElementById("ocr-" + id); box.innerHTML = '<div class="wb-muted">Searching...</div>';
-  try {
-    const r = await callApi("ocZohoSearch", { q: q });
-    if (!r.success) { box.innerHTML = '<div class="pd-err">' + escHtml(r.error || "") + '</div>'; return; }
-    box.innerHTML = r.items.length ? r.items.map(z => '<div class="wb-inv" style="cursor:pointer" onclick="ocPick(' + escAttr(JSON.stringify(id)) + ',' + escAttr(JSON.stringify(z.name)) + ')"><div>' + escHtml(z.name) + ' <span class="wb-muted">stock ' + z.soh + '</span></div><b>+</b></div>').join("") : '<div class="wb-muted">No Zoho item found.</div>';
-  } catch (e) { box.innerHTML = '<div class="pd-err">No connection.</div>'; }
+  const r = await bgCall("ocZohoSearch", { q: q });
+  if (!r) { box.innerHTML = '<div class="pd-err">No connection.</div>'; return; }
+  if (!r.success) { box.innerHTML = '<div class="pd-err">' + escHtml(r.error || "") + '</div>'; return; }
+  box.innerHTML = r.items.length ? r.items.map(z => '<div class="wb-inv" style="cursor:pointer" onclick="ocPick(' + escAttr(JSON.stringify(id)) + ',' + escAttr(JSON.stringify(z.name)) + ')"><div>' + escHtml(z.name) + ' <span class="wb-muted">stock ' + z.soh + '</span></div><b>+</b></div>').join("") : '<div class="wb-muted">No Zoho item found.</div>';
 }
-function ocKeep(id) { const n = document.getElementById("ocn-" + id); return n ? n.value : null; }
-function ocPick(id, name) { const v = ocKeep(id); if (!ocPicked[id].includes(name)) ocPicked[id].push(name); renderOutside(); const n = document.getElementById("ocn-" + id); if (n && v !== null) n.value = v; }
-function ocUnpick(id, i) { const v = ocKeep(id); ocPicked[id].splice(i, 1); renderOutside(); const n = document.getElementById("ocn-" + id); if (n && v !== null) n.value = v; }
+function ocPick(id, name) { if (!ocPicked[id].includes(name)) ocPicked[id].push(name); ocRenderKeep(); }
+function ocUnpick(id, i) { ocPicked[id].splice(i, 1); ocRenderKeep(); }
+// the Parts Head's check needs the Zoho search, so it is saved online
 async function ocCheckSave(id) {
   const name = (document.getElementById("ocn-" + id).value || "").trim();
   if (name.length < 3) { showToast("Type the common name."); return; }
   if (!ocPicked[id].length) { showToast("Pick at least one Zoho item."); return; }
-  await ocSend("ocCheckItem", { id: id, name: name, zohoItems: ocPicked[id] }, "✔ Checked.");
-  ocChk = null; delete ocPicked[id];
+  if (await ocSend("ocCheckItem", { id: id, name: name, zohoItems: ocPicked[id] }, "✔ Checked.")) { ocChk = null; delete ocPicked[id]; }
 }
 async function ocRemoveItem(id) {
   const f = await askForm("Remove this outside item?", [{ id: "note", label: "Why? (e.g. sold, moved inside, duplicate)", type: "text", min: 3 }], "Remove");
@@ -8345,9 +8488,12 @@ async function ocSend(action, body, ok) {
 async function ocAdd() {
   const p = ocPack;
   const f = await askForm("New outside item", [{ id: "name", label: "Item name", type: "text", min: 3, placeholder: "e.g. FRONT AXLE 4WD (OLD)" },
-    { id: "loc", label: "Location (optional)", type: "text", min: 0, placeholder: p.locations.join(" / ") }], "Add");
+    { id: "loc", label: "Location (optional)", type: "text", min: 0, placeholder: (p.locations || []).join(" / ") }], "Add");
   if (!f) return;
-  if (await ocSend("ocAddItem", { name: f.name, location: f.loc }, "✔ Added - take its photos and count it. The Parts Head will check the name.")) { ocTab = "todo"; renderOutside(); }
+  const name = f.name.trim().toUpperCase().replace(/\s+/g, " ");
+  if (ocView().some(x => x.name === name)) { showToast('"' + name + '" is already on the list.'); return; }
+  bgPush("oc", { type: "add", id: "OUT-" + wbNewId().replace(/[^A-Za-z0-9-]/g, "").slice(0, 30), name: name, location: f.loc, at: Date.now() });
+  ocTab = "todo"; ocRenderKeep(); showToast("✔ Added - take its photos and count it. The Parts Head will check the name."); ocFlush();
 }
 function ocTakePhoto(id) {
   ocPhotoId = id;
@@ -8357,38 +8503,57 @@ function ocTakePhoto(id) {
 }
 async function ocPhotoChosen(inp) {
   const f = inp.files && inp.files[0]; if (!f || !ocPhotoId) return;
-  const keep = {}; document.querySelectorAll('[id^="ocq-"]').forEach(e => { if (e.value) keep[e.id] = e.value; });
-  showBusyOverlay();
   try {
+    const x = ocView().find(i => i.id === ocPhotoId);
+    if (x && x.today && x.today.photos >= ocPack.maxPhotos) { showToast("Max " + ocPack.maxPhotos + " photos."); return; }
     const b64 = await inspCompress(f);
-    const d = await callApi("ocUploadPhoto", { id: ocPhotoId, base64: b64, clientId: wbNewId() });
-    if (!d.success) { showToast(d.error || "Photo not saved."); return; }
-    const x = ocPack.items.find(i => i.id === ocPhotoId);
-    if (x) { x.today = x.today || { status: "Photos", photos: 0 }; x.today.photos = d.photos; }
-    renderOutside(); Object.keys(keep).forEach(id => { const e = document.getElementById(id); if (e) e.value = keep[id]; });
-    showToast("Photo " + d.photos + " saved.");
-  } catch (e) { showToast("No connection - take the photo again."); }
-  finally { hideBusyOverlay(); }
+    await bgAddPhoto({ mod: "oc", ocId: ocPhotoId, base64: b64 });
+    await ocLoadPend(); ocRenderKeep(); showToast("Photo saved on the phone.");
+    ocFlush();
+  } catch (e) { showToast("Could not read the photo: " + e.message); }
 }
-async function ocSave(id) {
+function ocSave(id) {
   const inp = document.getElementById("ocq-" + id), v = inp ? inp.value.trim() : "";
   if (v === "" || isNaN(Number(v)) || Number(v) < 0) { showToast("Type the quantity you counted."); return; }
-  showBusyOverlay();
-  try {
-    const d = await callApi("ocSaveCount", { id: id, qty: Number(v) });
-    if (!d.success) { showToast(d.error || "Not saved."); return; }
-    showToast(!d.matched ? "✔ Saved." : d.diff ? "Saved - differs from Zoho by " + (d.diff > 0 ? "+" : "") + d.diff + " (sent to Parts Issues)." : "✔ Saved - matches Zoho.");
-    await openOutside(true);
-  } catch (e) { showToast("No connection - not saved."); }
-  finally { hideBusyOverlay(); }
+  bgPush("oc", { type: "count", id: id, qty: Number(v), at: Date.now() });
+  inp.value = ""; ocRenderKeep(); showToast("✔ Saved - uploading."); ocFlush();
+}
+function ocFlush() {
+  return bgRun("oc", async a => {
+    if (a.type === "count") {
+      if (bgQ("oc").some(b => b.type === "add" && b.id === a.id)) return "wait";
+      if ((await bgPhotos("oc")).some(p => p.ocId === a.id)) return "wait";   // its photos go first
+      const d = await bgCall("ocSaveCount", { id: a.id, qty: a.qty });
+      if (!d) return "offline";
+      if (!d.success) return "drop:count of " + ((ocPack.items.find(i => i.id === a.id) || {}).name || a.id) + " - " + (d.error || "not saved");
+      if (d.diff) showToast("Count differs from Zoho by " + (d.diff > 0 ? "+" : "") + d.diff + " - sent to Parts Issues.");
+      return "ok";
+    }
+    const d = await bgCall("ocAddItem", { id: a.id, name: a.name, location: a.location });
+    if (!d) return "offline";
+    if (!d.success) return "drop:" + a.name + " - " + (d.error || "not saved");
+    if (d.items) { ocPack = d; pcacheSave("oc_" + currentUser, d); }
+    return "ok";
+  }, async ph => {
+    if (bgQ("oc").some(b => b.type === "add" && b.id === ph.ocId)) return "wait";
+    const d = await bgCall("ocUploadPhoto", { id: ph.ocId, base64: ph.base64, clientId: ph.clientId });
+    if (!d) return "offline";
+    if (!d.success) return "drop:photo - " + (d.error || "not saved");
+    return "ok";
+  }, async () => {
+    await ocLoadPend();
+    const d = bgQ("oc").length ? null : await bgCall("getOutsideCheck", {});
+    if (d && d.success) { ocPack = d; pcacheSave("oc_" + currentUser, d); }
+    if (document.getElementById("screen-oc").classList.contains("active")) ocRenderKeep();
+    if (bgErrs.oc.length) showToast("Some outside counts were not saved - see the list.");
+    loadNotifications(true);
+  });
 }
 async function ocPhotos(id) {
   const ov = document.createElement("div"); ov.className = "rw-photo-ov"; ov.onclick = () => ov.remove();
   ov.innerHTML = '<div class="notif-empty" style="color:#fff">Loading photos...</div>'; ov.style.display = "flex"; ov.style.flexDirection = "column"; ov.style.overflow = "auto"; document.body.appendChild(ov);
-  try {
-    const r = await callApi("ocPhotos", { id: id });
-    ov.innerHTML = r.success && r.photos.length ? r.photos.map(x => '<img src="' + x.dataUrl + '" style="max-width:100%;max-height:70vh;margin:6px 0">').join("") : '<div class="notif-empty" style="color:#fff">' + escHtml(r.error || "No photo") + '</div>';
-  } catch (e) { ov.innerHTML = '<div class="notif-empty" style="color:#fff">No connection</div>'; }
+  const r = await bgCall("ocPhotos", { id: id });
+  ov.innerHTML = r && r.success && r.photos.length ? r.photos.map(x => '<img src="' + x.dataUrl + '" style="max-width:100%;max-height:70vh;margin:6px 0">').join("") : '<div class="notif-empty" style="color:#fff">' + escHtml(r ? (r.error || "No photo") : "No connection") + '</div>';
 }
 
 // ============================================================
