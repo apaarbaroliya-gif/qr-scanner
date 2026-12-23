@@ -5069,6 +5069,7 @@ function wbTile(code, x, v) {
     '<div class="wb-mn">' + escHtml(x.machineNumber) + wbPrioChip(x) + (x.stage === "Rework" ? ' <span class="wb-rw-tag">\uD83D\uDD27 Rework</span>' : '') + '</div>' +
     '<div class="wb-muted">' + escHtml(x.rcNo || "") + '</div>' +
     '<div class="wb-muted">' + escHtml(x.model || "") + (x.aging != null ? ' \u00B7 ' + x.aging + ' d old' : '') + '</div>' +
+    (x.workshopIn ? '<div class="wb-muted" style="font-size:12px">\uD83C\uDFED ' + Math.max(0, Math.floor((Date.now() - x.workshopIn) / 86400000)) + ' days in workshop</div>' : '') +
     '<div class="wb-state">' + (x.workState === "Working" ? "🟢 Working" : x.workState === "Stopped" ? "🔴 " + escHtml(x.stopReason) : "⚪ Not set") +
     (x.stateSince ? ' · ' + wbAgo(x.stateSince) : '') + '</div>' +
     (x.machineRuns === "No" ? '<div class="wb-cant">\u26D4 Can\'t run' + (x.howToMove === "Temporary step" ? ' \u00B7 temp step' : '') + '</div>' : '') +
@@ -5614,7 +5615,7 @@ function renderSalesBoard() {
       h += '<div class="wb-inv" onclick="sbOpenMachine(\'' + escHtml(x.machineNumber) + '\')" style="cursor:pointer"><div>' +
         '<b>' + escHtml(x.machineNumber) + '</b>' + (v.pending[x.machineNumber] ? ' ⏳' : '') + ' <span class="wb-muted">' + escHtml(x.model) + ' · ' + escHtml(x.rcNo) + '</span>' +
         '<div class="wb-muted">' + (since ? g[0] + ' for ' + sbDays(since) : '') +
-        (g[0] === "Booked" ? (x.doReceived ? ' · ✔ DO received' : ' · DO pending') + (!x.custRework && x.bookedAt ? ' · \u23F1 customer rework?' : '') + (x.deliveryStatus === "Sent for delivery" ? ' · 🚚 sent for delivery' : '') : '') +
+        (g[0] === "Booked" ? (x.bookedAt ? ' · booked ' + Math.max(0, Math.floor((Date.now() - x.bookedAt) / 86400000)) + ' d ago' : '') + (x.doReceived ? ' · ✔ DO received' : ' · DO pending') + (!x.custRework && x.bookedAt ? ' · \u23F1 customer rework?' : '') + (x.deliveryStatus === "Sent for delivery" ? ' · 🚚 sent for delivery' : '') : '') +
         (x.deliveryAt && g[0] === "Booked" ? ' · 🚚 delivery ' + escHtml(new Date(x.deliveryAt).toLocaleString("en-IN", { day: "numeric", month: "short", hour: "2-digit", minute: "2-digit" })) + (x.deliveryStatus === "Approved" ? ' ✔' : ' (Sales Head to approve)') : '') + '</div>' +
         (x.stage === "Rework" ? '<div class="wb-rw-tag">🔧 In rework</div>' : x.reworkCheck ? '<div class="wb-rw-tag">\u2714 Rework done - Sales Team to approve (Alerts) \u00B7 Sales Team to collect from the workshop</div>' : open.length ? '<div class="wb-rw-tag">🔧 ' + open.length + ' rework request(s) \u00B7 ' + [].concat(...open.map(rwPs)).filter(p => p.doneAt).length + '/' + [].concat(...open.map(rwPs)).length + ' done</div>' : '') +
         '</div><div class="wb-muted">&rsaquo;</div></div>';
@@ -5631,7 +5632,8 @@ function sbOpenMachine(mn) {
   const p = v.perms;
   wbSheetCtx = { machine: mn };
   let h = '<h3>' + escHtml(mn) + ' <span class="wb-muted">' + escHtml(x.model) + '</span></h3><div class="wb-muted">' + escHtml(x.rcNo) + ' · ' + escHtml(x.salesStage) +
-    (x.stage === "Rework" ? ' · 🔧 in rework (' + escHtml(x.bay) + ')' : '') + '</div>';
+    (x.stage === "Rework" ? ' · 🔧 in rework (' + escHtml(x.bay) + ')' : '') +
+    (x.salesStage === "Booked" && x.bookedAt ? ' · booked ' + Math.max(0, Math.floor((Date.now() - x.bookedAt) / 86400000)) + ' days ago' + (x.doReceived ? '' : ', no DO yet') : '') + '</div>';
   if (p.salesStatus) {
     if (x.salesStage === "RFS") h += '<button class="btn btn-primary" onclick="sbDo(\'BOOKED\')">Mark Booked</button>';
     if (x.salesStage === "Booked") h += '<button class="btn btn-outline" onclick="sbDo(\'BOOKING_CANCELLED\')">Booking cancelled → back to RFS</button>';
@@ -5653,6 +5655,7 @@ function sbOpenMachine(mn) {
       '<div class="wb-muted">Add the problems one at a time, each with one photo. Then send them together.</div>' +
       '<div id="sb-rw-list"></div>' +
       '<input type="text" id="sb-rw-text" maxlength="300" placeholder="Problem, e.g. Loader bucket corner plate broken" style="margin-top:8px">' +
+      '<button type="button" class="btn btn-outline wb-small" style="width:auto;margin-top:4px !important" onclick="pnMic(\'sb-rw-text\',this)">\uD83C\uDFA4 Speak (Hindi)</button>' +
       '<button class="btn btn-outline" onclick="sbRwAddPhoto()">\uD83D\uDCF7 Take photo + add problem</button>' +
       '<input type="file" id="sb-rw-cam" accept="image/*" capture="environment" style="display:none" onchange="sbRwPhotoChosen(this)">' +
       '<div id="sb-rw-submit"></div>';
@@ -8815,7 +8818,7 @@ function ocView() {
   const p = ocPack;
   const items = p.items.map(x => Object.assign({}, x, { today: x.today ? Object.assign({}, x.today) : null }));
   bgQ("oc").forEach(a => {
-    if (a.type === "add" && !items.some(x => x.id === a.id)) items.unshift({ id: a.id, name: a.name, location: a.location || "", status: "Waiting Parts Head", zohoItems: [], zohoQty: null, zohoMissing: [], createdBy: currentUser, createdAt: a.at, today: null, last: null, pending: true });
+    if (a.type === "add" && !items.some(x => x.id === a.id)) items.unshift({ id: a.id, name: a.name, location: a.location || "", unit: a.unit || "", status: "Waiting Parts Head", zohoItems: [], zohoQty: null, zohoMissing: [], createdBy: currentUser, createdAt: a.at, today: null, last: null, pending: true });
     if (a.type === "count") { const x = items.find(i => i.id === a.id); if (x) { x.today = Object.assign(x.today || { photos: 0 }, { status: "Done", qty: a.qty, by: currentUser, at: a.at, diff: null }); x.pending = true; } }
   });
   items.forEach(x => { if (ocPend[x.id]) { x.today = x.today || { status: "Photos", photos: 0 }; x.today.photos += ocPend[x.id]; x.pending = true; } });
@@ -8823,10 +8826,18 @@ function ocView() {
 }
 function ocInfo(x) {
   return '<div class="au-grid"><div><span>Zoho</span><b>' + (x.zohoQty === null || x.zohoQty === undefined ? '-' : x.zohoQty) + '</b></div>' +
-    '<div><span>Last count</span><b>' + (x.last ? x.last.qty : '-') + '</b></div>' +
+    '<div><span>Last count</span><b>' + (x.last ? x.last.qty + (x.unit ? ' ' + escHtml(x.unit) : '') : '-') + '</b></div>' +
     '<div><span>Photos</span><b>' + (x.today ? x.today.photos : 0) + '/' + ocPack.maxPhotos + '</b></div></div>' +
     (x.last ? '<div class="wb-muted" style="font-size:11px">last counted ' + escHtml(fmtDay(x.last.date)) + '</div>' : '') +
-    (x.status !== "Checked" ? '<div class="wb-muted" style="font-size:11px">⏳ Parts Head to check the name and match Zoho</div>' : '<div class="wb-muted" style="font-size:11px">Zoho: ' + escHtml(x.zohoItems.join(" + ")) + '</div>');
+    (x.status !== "Checked" ? '<div class="wb-muted" style="font-size:11px">⏳ Parts Head to check the name and match Zoho' + (x.suggested && x.suggested.length ? ' (suggested: ' + escHtml(x.suggested.join(" + ")) + ')' : '') + '</div>' : '<div class="wb-muted" style="font-size:11px">Zoho: ' + escHtml(x.zohoItems.join(" + ")) + '</div>') +
+    ((!x.unit || !x.location) && ocPack.canFill && !x.pending ? '<a href="#" class="wb-cant" style="font-size:12px" onclick="event.preventDefault();ocDetails(' + escAttr(JSON.stringify(x.id)) + ')">\u26A0 Set the ' + [!x.unit && "unit", !x.location && "location"].filter(Boolean).join(" and ") + '</a>' : '');
+}
+async function ocDetails(id) {
+  const p = ocPack, x = p.items.find(i => i.id === id) || {};
+  const f = await askForm(x.name || "Item", [{ id: "unit", label: "Unit", type: "select", options: p.units || [], value: x.unit },
+    { id: "loc", label: "Location", type: "select", options: (p.locations || []).length ? p.locations : ["Yard", "Outside", "Paint", "Lube"], value: x.location }], "Save");
+  if (!f) return;
+  await ocSend("ocSetDetails", { id: id, unit: f.unit, location: f.loc }, "\u2714 Saved.");
 }
 // keep typed quantities when the list is drawn again
 function ocRenderKeep() {
@@ -8851,6 +8862,7 @@ function renderOutside() {
     '<div><span>To check (PH)</span><b class="' + (chk.length ? 'wb-cant' : '') + '">' + chk.length + '</b></div></div>';
   const tabs = [["todo", "To count (" + (p.workday ? todo.length : 0) + ")"], ["done", "Counted (" + done.length + ")"]];
   if (p.canCheck) tabs.push(["check", "To check (" + chk.length + ")"]);
+  else if (p.canSuggest) tabs.push(["check", "Match Zoho (" + chk.filter(x => !(x.suggested && x.suggested.length)).length + ")"]);
   tabs.push(["all", "All items (" + items.length + ")"]);
   h += '<div class="wb-seg" style="margin:8px 0">' + tabs.map(t => '<button class="' + (ocTab === t[0] ? "on" : "") + '" onclick="ocTab=\'' + t[0] + '\';renderOutside()">' + t[1] + '</button>').join("") + '</div>';
   if (ocTab === "todo") {
@@ -8861,7 +8873,7 @@ function renderOutside() {
       const ph = x.today ? x.today.photos : 0;
       h += '<div class="card sr-card' + (x.status !== "Checked" ? ' pr-late' : '') + '"><div><b>' + escHtml(x.name) + '</b>' + (x.pending ? ' ⏳' : '') + ' <span class="wb-muted">' + escHtml(x.location || "") + '</span></div>' + ocInfo(x);
       if (p.canFill) h += '<div style="display:flex;gap:6px;align-items:center;margin-top:8px"><button class="btn btn-outline wb-small" style="margin:0 !important;width:auto"' + (ph >= p.maxPhotos ? ' disabled' : '') + ' onclick="ocTakePhoto(' + escAttr(JSON.stringify(x.id)) + ')">📷 ' + ph + '/' + p.maxPhotos + '</button>' +
-        '<input type="number" inputmode="decimal" min="0" id="ocq-' + escAttr(x.id) + '" placeholder="Qty counted" style="margin:0;flex:1">' +
+        '<input type="number" inputmode="decimal" min="0" id="ocq-' + escAttr(x.id) + '" placeholder="Qty counted' + (x.unit ? ' (' + escAttr(x.unit) + ')' : '') + '" style="margin:0;flex:1">' +
         '<button class="btn btn-success wb-small" style="margin:0 !important;width:auto"' + (ph ? '' : ' disabled') + ' onclick="ocSave(' + escAttr(JSON.stringify(x.id)) + ')">Save</button></div>' +
         (ph ? '' : '<div class="wb-muted" style="font-size:11px">Take at least 1 photo, then the quantity.</div>');
       h += '</div>';
@@ -8887,15 +8899,22 @@ function renderOutside() {
 }
 const ocPicked = {};
 function ocCheckCard(x) {
-  if (!ocPicked[x.id]) ocPicked[x.id] = x.zohoItems.slice();
-  const sel = ocPicked[x.id];
-  return '<div class="card sr-card cs-form"><div class="wb-muted" style="font-size:12px">Added by ' + escHtml(who(x.createdBy || "")) + (x.createdAt ? ' · ' + auFmt(x.createdAt) : '') + (x.location ? ' · ' + escHtml(x.location) : '') + '</div>' +
-    '<label>Common name</label><input type="text" id="ocn-' + escAttr(x.id) + '" value="' + escAttr(x.name) + '" style="text-transform:uppercase">' +
+  if (!ocPicked[x.id]) ocPicked[x.id] = (x.zohoItems.length ? x.zohoItems : (x.suggested || [])).slice();
+  const sel = ocPicked[x.id], sug = !ocPack.canCheck;
+  return '<div class="card sr-card cs-form"><div class="wb-muted" style="font-size:12px">Added by ' + escHtml(who(x.createdBy || "")) + (x.createdAt ? ' · ' + auFmt(x.createdAt) : '') + (x.location ? ' · ' + escHtml(x.location) : '') + (x.unit ? ' · ' + escHtml(x.unit) : '') + '</div>' +
+    (x.suggested && x.suggested.length ? '<div class="im-ok" style="font-size:12px">Suggested by ' + escHtml(who(x.suggestedBy || "")) + ': ' + escHtml(x.suggested.join(" + ")) + '</div>' : '') +
+    (sug ? '<div style="margin-top:6px"><b>' + escHtml(x.name) + '</b></div>' :
+    '<label>Common name</label><input type="text" id="ocn-' + escAttr(x.id) + '" value="' + escAttr(x.name) + '" style="text-transform:uppercase">') +
     '<label>Zoho item(s) - one or more</label><div id="ocsel-' + escAttr(x.id) + '">' + sel.map((n, i) => '<span class="oc-chip">' + escHtml(n) + '<b onclick="ocUnpick(' + escAttr(JSON.stringify(x.id)) + ',' + i + ')">✕</b></span>').join("") + (sel.length ? '' : '<span class="wb-muted">none yet</span>') + '</div>' +
     '<div style="display:flex;gap:6px;margin-top:6px"><input type="search" id="ocs-' + escAttr(x.id) + '" placeholder="Search Zoho item..." style="margin:0;flex:1" onkeydown="if(event.key===\'Enter\')ocSearch(' + escAttr(JSON.stringify(x.id)) + ')">' +
     '<button class="btn btn-outline wb-small" style="margin:0 !important;width:auto" onclick="ocSearch(' + escAttr(JSON.stringify(x.id)) + ')">Search</button></div><div id="ocr-' + escAttr(x.id) + '"></div>' +
+    (sug ? '<button class="btn btn-primary" style="margin-top:10px" onclick="ocSuggestSave(' + escAttr(JSON.stringify(x.id)) + ')">Suggest this match to the Parts Head</button></div>' :
     '<div style="display:flex;gap:8px;margin-top:10px"><button class="btn btn-outline" style="margin:0" onclick="ocRemoveItem(' + escAttr(JSON.stringify(x.id)) + ')">Remove item</button>' +
-    '<button class="btn btn-success" style="margin:0" onclick="ocCheckSave(' + escAttr(JSON.stringify(x.id)) + ')">✔ Checked</button></div></div>';
+    '<button class="btn btn-success" style="margin:0" onclick="ocCheckSave(' + escAttr(JSON.stringify(x.id)) + ')">✔ Checked</button></div></div>');
+}
+async function ocSuggestSave(id) {
+  if (!ocPicked[id] || !ocPicked[id].length) { showToast("Pick at least one Zoho item."); return; }
+  if (await ocSend("ocSuggest", { id: id, zohoItems: ocPicked[id] }, "\u2714 Suggested - the Parts Head confirms it.")) delete ocPicked[id];
 }
 async function ocSearch(id) {
   const q = document.getElementById("ocs-" + id).value.trim(); if (q.length < 2) { showToast("Type at least 2 letters."); return; }
@@ -8932,11 +8951,12 @@ async function ocSend(action, body, ok) {
 async function ocAdd() {
   const p = ocPack;
   const f = await askForm("New outside item", [{ id: "name", label: "Item name", type: "text", min: 3, placeholder: "e.g. FRONT AXLE 4WD (OLD)" },
-    { id: "loc", label: "Location (optional)", type: "text", min: 0, placeholder: (p.locations || []).join(" / ") }], "Add");
+    { id: "unit", label: "Unit", type: "select", options: p.units || ["NOS", "Litre", "KG", "Can"] },
+    { id: "loc", label: "Location", type: "select", options: (p.locations || []).length ? p.locations : ["Yard", "Outside", "Paint", "Lube"] }], "Add");
   if (!f) return;
   const name = f.name.trim().toUpperCase().replace(/\s+/g, " ");
   if (ocView().some(x => x.name === name)) { showToast('"' + name + '" is already on the list.'); return; }
-  bgPush("oc", { type: "add", id: "OUT-" + wbNewId().replace(/[^A-Za-z0-9-]/g, "").slice(0, 30), name: name, location: f.loc, at: Date.now() });
+  bgPush("oc", { type: "add", id: "OUT-" + wbNewId().replace(/[^A-Za-z0-9-]/g, "").slice(0, 30), name: name, location: f.loc, unit: f.unit, at: Date.now() });
   ocTab = "todo"; ocRenderKeep(); showToast("✔ Added - take its photos and count it. The Parts Head will check the name."); ocFlush();
 }
 function ocTakePhoto(id) {
@@ -8959,6 +8979,8 @@ async function ocPhotoChosen(inp) {
 function ocSave(id) {
   const inp = document.getElementById("ocq-" + id), v = inp ? inp.value.trim() : "";
   if (v === "" || isNaN(Number(v)) || Number(v) < 0) { showToast("Type the quantity you counted."); return; }
+  const it = ocView().find(i => i.id === id);
+  if (it && !it.pending && (!it.unit || !it.location)) { showToast("First set the unit and location of this item."); ocDetails(id); return; }
   bgPush("oc", { type: "count", id: id, qty: Number(v), at: Date.now() });
   inp.value = ""; ocRenderKeep(); showToast("✔ Saved - uploading."); ocFlush();
 }
@@ -8973,7 +8995,7 @@ function ocFlush() {
       if (d.diff) showToast("Count differs from Zoho by " + (d.diff > 0 ? "+" : "") + d.diff + " - sent to Parts Issues.");
       return "ok";
     }
-    const d = await bgCall("ocAddItem", { id: a.id, name: a.name, location: a.location });
+    const d = await bgCall("ocAddItem", { id: a.id, name: a.name, location: a.location, unit: a.unit });
     if (!d) return "offline";
     if (!d.success) return "drop:" + a.name + " - " + (d.error || "not saved");
     if (d.items) { ocPack = d; pcacheSave("oc_" + currentUser, d); }
@@ -9036,7 +9058,7 @@ function renderPartsIssues() {
   };
   const groups = [["Open", "With the Parts Head"], ["Admin to confirm", "With the Admin - Resolved or Re-Check"], ["Check after 24 hours", "Waiting for the 24-hour re-check"]];
   if (p.isAdmin) groups.unshift(groups.splice(1, 1)[0]);
-  let h = '<div class="wb-muted">Parts Head: fix the issue in Zoho, then press <b>Check after 24 hours</b> - the app looks again after 24 hours (still there = back to you, gone = to the Admin). Or press <b>Ignore</b> with the reason. The Admin closes it (Resolved) or sends it back (Re-Check).</div>';
+  let h = '<div class="wb-muted">Issues are grouped by kind - tap a group to open it; one button answers the whole group. Findings of the daily analysis that are gone in Zoho close by themselves.</div><div class="wb-muted">Parts Head: fix the issue in Zoho, then press <b>Check after 24 hours</b> - the app looks again after 24 hours (still there = back to you, gone = to the Admin). Or press <b>Ignore</b> with the reason. The Admin closes it (Resolved) or sends it back (Re-Check).</div>';
   const notDone = p.issues.filter(x => x.status !== "Resolved");
   if (!notDone.filter(x => !p.isPH || x.status === "Open").length) h += '<div class="notif-empty">✅ No open parts issue.</div>';
   const hidden = [];
@@ -9045,10 +9067,28 @@ function renderPartsIssues() {
     if (!list.length) return;
     if (p.isPH && g[0] !== "Open" && !piShowAnswered) { hidden.push(g[1].replace(/ - .*/, "") + ": " + list.length); return; }
     h += '<div class="wb-section">' + escHtml(g[1]) + ' (' + list.length + ')</div>';
-    let src = "";
-    list.sort((a, b) => (a.source < b.source ? -1 : a.source > b.source ? 1 : 0) || ((b.at || 0) - (a.at || 0))).forEach(x => {
-      if (x.source !== src) { h += '<div class="wb-muted" style="margin:6px 0 2px"><b>' + escHtml(x.source) + '</b></div>'; src = x.source; }
-      h += card(x);
+    // 23 Dec 2026: grouped by kind of problem, then by part - one answer for a whole group
+    const cats = {};
+    list.forEach(x => { const c = piCat(x); (cats[c] = cats[c] || []).push(x); });
+    Object.keys(cats).sort((a, b) => cats[b].length - cats[a].length).forEach(c => {
+      const cl = cats[c], ck = "c" + g[0].length + c.replace(/\W/g, "");
+      const canAll = cl.filter(x => x.canChoose || x.canDecide);
+      const open = piOpenCats[ck] !== undefined ? piOpenCats[ck] : cl.length <= 3;
+      h += '<div class="card sr-card" style="padding:8px 10px"><div style="display:flex;align-items:center;gap:6px;cursor:pointer" onclick="piOpenCats[\'' + ck + '\']=' + (!open) + ';renderPartsIssues()">' +
+        '<b style="flex:1">' + (open ? '\u25BE ' : '\u25B8 ') + escHtml(c) + ' (' + cl.length + ')</b>' + '</div>';
+      if (canAll.length > 1) h += piGroupBtns(canAll);
+      if (open) {
+        const parts = {};
+        cl.forEach(x => { const k = String(x.part || "").toUpperCase().trim(); (parts[k] = parts[k] || []).push(x); });
+        Object.keys(parts).forEach(k => {
+          const pl = parts[k];
+          if (pl.length === 1) { h += card(pl[0]); return; }
+          h += '<div class="card sr-card"><div><b>' + escHtml(pl[0].part) + '</b> <span class="wb-muted">' + pl.length + ' times \u00B7 ' + escHtml(pl.map(x => x.machine).filter(Boolean).join(", ")) + '</span></div>' +
+            pl.map(x => '<div style="font-size:13px;margin-top:4px;padding-top:4px;border-top:1px solid rgba(127,127,127,.2)">' + escHtml(x.issue) + '<div class="wb-muted" style="font-size:11px">' + escHtml(x.source) + (x.at ? ' \u00B7 ' + fmt(x.at) : '') + '</div></div>').join("") +
+            piGroupBtns(pl.filter(x => x.canChoose || x.canDecide)) + '</div>';
+        });
+      }
+      h += '</div>';
     });
   });
   if (hidden.length || (p.isPH && piShowAnswered)) h += '<div class="wb-muted" style="margin:8px 0">Answered by you - ' + (hidden.length ? escHtml(hidden.join(" · ")) + ' · ' : '') +
@@ -9058,6 +9098,42 @@ function renderPartsIssues() {
   if (piShowDone && done.length) h += '<div class="wb-section">Resolved</div>' + done.slice(0, 60).map(x => '<div class="wb-inv"><div><b>' + escHtml(x.part) + '</b> <span class="wb-muted">' + escHtml(x.source) + '</span>' +
     '<div class="wb-muted">✔ ' + escHtml(who(x.resolvedBy || "")) + (x.resolvedAt ? ' · ' + new Date(x.resolvedAt).toLocaleDateString("en-IN") : '') + (x.choice ? ' · ' + escHtml(x.choice) : '') + (x.note ? ': ' + escHtml(x.note) : '') + '</div></div></div>').join("");
   document.getElementById("pi-body").innerHTML = h;
+}
+let piOpenCats = {};
+// kind of problem, from the issue text
+function piCat(x) {
+  const t = (x.issue || "") + " " + (x.source || "");
+  if (/Part request|Approved estimate needs|Ordered, expected|still Ordered|PA-\d/i.test(t + " " + (x.ref || ""))) return "Parts requests not answered";
+  if (/rs ?[01]\b|real cost|cost per unit|purchase rate|no cost/i.test(t)) return "Rs 1 / missing cost";
+  if (/not in the workshop|confirm the machine|machine number|which is RFS|marked Sold|no machine/i.test(t)) return "Wrong machine number?";
+  if (/Removed from assembly|deleted|Returned/i.test(t)) return "Deleted / removed / returned lines";
+  if (/Physical count|Counted \d|count on/i.test(t)) return "Physical count differs";
+  if (/Parts Daily Check|Parts Check/i.test(t)) return "Parts Check data";
+  if (/two Zoho items|duplicate|same part|typo|rename|item name|mistyped/i.test(t)) return "Duplicate / wrong item name";
+  if (/qty|quantit|usual issue|double entry|stock shows 0|reorder/i.test(t)) return "Quantity / stock to confirm";
+  return "Other";
+}
+function piGroupBtns(list) {
+  if (list.length < 2) return list.length === 1 && false ? "" : "";
+  const keys = escAttr(JSON.stringify(list.map(x => x.key)));
+  if (list[0].canChoose) return '<div class="sr-row ap-row"><div><button class="btn btn-success wb-small" onclick="event.stopPropagation();piChooseAll(' + keys + ',\'check24\')">\u2714 All ' + list.length + ' fixed - check after 24 h</button></div>' +
+    '<div><button class="btn btn-outline wb-small" onclick="event.stopPropagation();piChooseAll(' + keys + ',\'ignore\')">Ignore all ' + list.length + '</button></div></div>';
+  return '<div class="sr-row ap-row"><div><button class="btn btn-success wb-small" onclick="event.stopPropagation();piDecideAll(' + keys + ',true)">\u2714 Resolve all ' + list.length + '</button></div>' +
+    '<div><button class="btn btn-danger wb-small" onclick="event.stopPropagation();piDecideAll(' + keys + ',false)">\u21A9 Re-Check all</button></div></div>';
+}
+async function piChooseAll(keys, choice) {
+  let f;
+  if (choice === "ignore") f = await askForm("Ignore these " + keys.length + " issues", [
+    { id: "correct", label: "Are the entries in Zoho correct?", type: "choice", options: ["Yes", "No"] },
+    { id: "note", label: "Reason (the Admin sees this)", type: "text", min: 3, mic: true }], "Send to the Admin");
+  else f = await askForm("Fixed in Zoho (" + keys.length + ")", [{ id: "note", label: "What did you fix? (optional)", type: "text", min: 0 }], "Check after 24 hours");
+  if (!f) return;
+  piSend("partsIssueChoice", { keys: keys, choice: choice, note: f.note, entryCorrect: f.correct || "" }, choice === "ignore" ? keys.length + " sent to the Admin." : "\u2714 The app checks these " + keys.length + " again after 24 hours.");
+}
+async function piDecideAll(keys, ok) {
+  const f = await askForm(ok ? "Resolve " + keys.length : "Re-Check " + keys.length, [{ id: "note", label: ok ? "Note (optional)" : "What should the Parts Head check again?", type: "text", min: ok ? 0 : 3 }], ok ? "Resolved" : "Send back");
+  if (!f) return;
+  piSend("decidePartsIssue", { keys: keys, decision: ok ? "resolved" : "recheck", note: f.note }, ok ? "\u2714 Resolved." : "\u21A9 Sent back.");
 }
 async function piSend(action, body, okMsg) {
   showBusyOverlay();
