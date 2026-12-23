@@ -1152,7 +1152,7 @@ const MODULE_META = {
   "PDI Viewer": { icon: "&#128196;", desc: "View and export a machine's full PDI" },
   "Machine Dashboard": { icon: "&#128269;", desc: "Search a machine and view its status" },
   "Machine Movement Overview": { icon: "&#128200;", desc: "Monthly machine flow overview" },
-  "Inventory": { icon: "&#128230;", desc: "View machines marked as Inventory" },
+  "Inventory": { icon: "&#128230;", desc: "Yard stock: mark machines Stock IN, add machines not in the system" },
   "Employee Incentive": { icon: "&#128176;", desc: "Log daily half-day/full-day incentives" },
   "Upload Invoices": { icon: "&#128206;", desc: "Attach invoice PDFs to Purchase Bills" },
   "Invoice Status": { icon: "&#129534;", desc: "View bills and update their payment status" },
@@ -1702,6 +1702,14 @@ function renderNotifications(items, builtAt) {
       div.innerHTML = '<h4>' + escHtml(it.title || "") + '</h4>' + (it.detail ? '<p>' + escHtml(it.detail) + '</p>' : '') +
         '<div class="sr-row ap-row">' + (a.propose ? '<div><button class="btn btn-success" onclick="sbMegaDate(' + args + ',true)">\u2714 Approve ' + escHtml(fmtDay(a.propose)) + '</button></div>' : '') +
         '<div><button class="btn btn-outline" onclick="sbMegaDate(' + args + ',false)">\uD83D\uDCC5 Edit date</button></div></div>';
+      list.appendChild(div);
+      return;
+    }
+    if (it.action && it.action.kind === "ysDecide") {
+      const a = it.action, mj = escAttr(JSON.stringify(a.machine));
+      const lab = { remove: ["btn-danger", "\u2716 Remove from app"], keep: ["btn-outline", "Keep (3 more days)"], merge: ["btn-success", "\u2714 Approve merge"] };
+      div.innerHTML = '<h4>' + escHtml(it.title || "") + '</h4>' + (it.detail ? '<p>' + escHtml(it.detail) + '</p>' : '') +
+        '<div class="sr-row ap-row">' + a.choices.map(c => '<div><button class="btn ' + lab[c][0] + '" onclick="ysDecide(' + mj + ',\'' + c + '\')">' + lab[c][1] + '</button></div>').join("") + '</div>';
       list.appendChild(div);
       return;
     }
@@ -3570,65 +3578,101 @@ async function uploadPendingAudit(localId) {
 }
 
 // ============================================================
-// INVENTORY (read-only: machines with Status = "Inventory" in IJ Mega Park)
+// INVENTORY (23 Dec 2026) - the Yard Manager marks every inventory machine Stock IN once, and adds machines that are
+// in the yard but not in the system yet. Only machines marked IN show on the Workshop Board.
 // ============================================================
-let inventoryRowsCache = null;
-let inventoryLoadedAt = 0;
-
+let ysPack = null, ysTab = "wait", ysQ = "";
 async function loadInventoryMachines(force) {
-  const alertEl = document.getElementById("alert-inventory");
-  if (!inventoryLoadedAt) {
-    const c = pcacheLoad("inventory");
-    if (c && Array.isArray(c.v)) { inventoryRowsCache = c.v; inventoryLoadedAt = c.at; }
-  }
-  const have = inventoryLoadedAt > 0 && !!inventoryRowsCache;
-  if (have) { hideAlert(alertEl); renderInventoryList(inventoryRowsCache); }
-  const fresh = have && (Date.now() - inventoryLoadedAt < PCACHE_TTL_MS);
-  if (!force && fresh) return;
-  const background = have && !force;
-  const countEl = document.getElementById("inventory-count");
-  const container = document.getElementById("inventory-list");
-  if (!background) {
-    hideAlert(alertEl);
-    countEl.textContent = "Loading...";
-    container.innerHTML = "";
-  }
-  const run = singleFlight("inventory", async () => {
-    try {
-      const data = background ? await callApi("getInventoryMachines", {})
-                              : await callApiWithProgress("getInventoryMachines", {}, "Loading inventory...", 10);
-      if (data.success) {
-        inventoryRowsCache = data.rows || [];
-        inventoryLoadedAt = Date.now();
-        pcacheSave("inventory", inventoryRowsCache, inventoryLoadedAt);
-        renderInventoryList(inventoryRowsCache);
-      } else if (!background) {
-        countEl.textContent = "";
-        showAlert(alertEl, "error", data.error || "Could not load inventory.");
-      }
-    } catch (e) {
-      if (!background) { countEl.textContent = ""; showAlert(alertEl, "error", "Could not connect to server."); }
-    }
-  });
-  if (!background) await run;
+  const al = document.getElementById("alert-inventory");
+  if (!ysPack) { const c = pcacheLoad("ys_" + currentUser); if (c && c.v && c.v.list) ysPack = c.v; }
+  if (ysPack) renderYardStock();
+  else { document.getElementById("inventory-count").textContent = "Loading..."; document.getElementById("inventory-list").innerHTML = ""; }
+  try {
+    const d = await callApi("getYardStock", {});
+    if (!d.success) { if (!ysPack) showAlert(al, "error", d.error || "Could not load."); return; }
+    ysPack = d; pcacheSave("ys_" + currentUser, d); hideAlert(al);
+    if (document.getElementById("screen-inventory").classList.contains("active")) renderYardStock();
+  } catch (e) { if (!ysPack) showAlert(al, "error", "No connection."); }
 }
-
-function renderInventoryList(rows) {
-  const countEl = document.getElementById("inventory-count");
-  const container = document.getElementById("inventory-list");
-  countEl.textContent = rows.length === 0 ? "No machines marked as Inventory." : rows.length + " machine(s), oldest Stock In Date first";
-  container.innerHTML = "";
-  rows.forEach((r, idx) => {
-    const card = document.createElement("div");
-    card.className = "task-card";
-    card.innerHTML =
-      '<div class="task-title">' + escHtml(r.machineNumber) + '</div>' +
-      '<div class="task-sub">RC No: ' + escHtml(r.rcNo || "\u2014") + '  |  YOM: ' + escHtml(String(r.yom || "\u2014")) + '  |  Model: ' + escHtml(r.model || "\u2014") + '  |  HP: ' + escHtml(String(r.hp || "\u2014")) + '</div>' +
-      '<div class="task-meta">Stock In Date: ' + escHtml(r.stockInDate || "\u2014") + '</div>' +
-      '<button class="btn btn-outline" style="margin-top:10px" onclick="copyInventoryRow(' + idx + ')">Copy Details</button>';
-    container.appendChild(card);
-  });
-  window._inventoryRows = rows; // for copy handler
+function ysDays(ts) { return ts ? Math.max(0, Math.floor((Date.now() - ts) / 86400000)) : null; }
+function renderYardStock() {
+  const p = ysPack; if (!p) return;
+  const wait = p.list.filter(x => x.status === "Waiting Stock IN"), inn = p.list.filter(x => x.status === "In"), rem = p.list.filter(x => x.status === "Removed");
+  const yard = inn.filter(x => x.source === "Yard added");
+  document.getElementById("inventory-count").textContent = inn.length + " in the yard \u00B7 " + wait.length + " to mark Stock IN" + (yard.length ? " \u00B7 " + yard.length + " not in the system yet" : "");
+  const tabs = [["wait", "To mark IN (" + wait.length + ")"], ["in", "In yard (" + inn.length + ")"]];
+  if (p.canAdd) tabs.push(["add", "+ Add machine"]);
+  if (p.isAdmin && rem.length) tabs.push(["removed", "Removed (" + rem.length + ")"]);
+  let h = '<div class="wb-seg" style="margin:0 0 8px">' + tabs.map(t => '<button class="' + (ysTab === t[0] ? "on" : "") + '" onclick="ysTab=\'' + t[0] + '\';renderYardStock()">' + t[1] + '</button>').join("") + '</div>';
+  if (ysTab === "add") { h += ysAddHtml(); document.getElementById("inventory-list").innerHTML = h; return; }
+  let list = ysTab === "wait" ? wait : ysTab === "removed" ? rem : inn;
+  h += '<input type="search" id="ys-q" placeholder="Search machine, RC, model..." value="' + escAttr(ysQ) + '" oninput="ysQ=this.value;ysList()">';
+  if (ysTab === "wait") h += '<div class="wb-muted" style="margin:4px 0">Walk the yard: tap <b>Stock IN</b> for every machine you can see. Not marked in ' + p.tatDays + ' days goes to the Admin.</div>';
+  h += '<div id="ys-list"></div>';
+  document.getElementById("inventory-list").innerHTML = h;
+  ysList();
+}
+function ysList() {
+  const p = ysPack, el = document.getElementById("ys-list"); if (!el) return;
+  let list = p.list.filter(x => ysTab === "wait" ? x.status === "Waiting Stock IN" : ysTab === "removed" ? x.status === "Removed" : x.status === "In");
+  if (ysQ.trim()) { const w = ysQ.trim().toUpperCase().split(/\s+/); list = list.filter(x => { const t = [x.machineNumber, x.rcNo, x.model, x.brand, x.chassis].join(" ").toUpperCase(); return w.every(k => t.includes(k)); }); }
+  el.innerHTML = list.length ? list.map(x => {
+    const late = x.status === "Waiting Stock IN" && x.due && x.due < Date.now();
+    return '<div class="task-card' + (late ? ' pr-late' : '') + '"><div class="task-title">' + escHtml(x.machineNumber) + (x.source === "Yard added" ? ' <span class="im-tag">added in yard</span>' : '') + '</div>' +
+      '<div class="task-sub">RC: ' + escHtml(x.rcNo || "\u2014") + ' | ' + escHtml([x.brand, x.model].filter(Boolean).join(" ") || "\u2014") + ' | YOM: ' + escHtml(String(x.yom || "\u2014")) + (x.hp ? ' | HP: ' + escHtml(String(x.hp)) : '') + '</div>' +
+      '<div class="task-meta">' + (x.accountsStockIn ? 'Stock In (Accounts): ' + escHtml(x.accountsStockIn) + ' \u00B7 ' : '') +
+      (x.status === "In" ? '\u2714 in yard since ' + escHtml(fmtDay(new Date(x.inAt).toISOString().slice(0, 10))) + ' (' + escHtml(who(x.inBy)) + ')' :
+        x.status === "Removed" ? 'removed by ' + escHtml(who(x.removedBy)) : 'waiting ' + ysDays(x.firstSeen) + ' day(s)' + (late ? ' \u00B7 with the Admin' : '')) +
+      (x.source === "Yard added" ? '<br>\u23F3 Accountant to add it to the system (chassis ' + escHtml(x.chassis) + ')' : '') + '</div>' +
+      (p.canMark && x.status !== "In" && x.source !== "Yard added" ? '<button class="btn btn-success" style="margin-top:8px" onclick="ysIn(' + escAttr(JSON.stringify(x.machineNumber)) + ')">\u2714 Stock IN - it is in the yard</button>' : '') + '</div>';
+  }).join("") : '<div class="notif-empty">' + (ysTab === "wait" ? "\u2705 Every inventory machine is marked." : "Nothing here.") + '</div>';
+}
+async function ysIn(mn) {
+  showBusyOverlay();
+  try {
+    const d = await callApi("ysStockIn", { machine: mn });
+    if (!d.success) { showToast(d.error || "Not saved."); return; }
+    ysPack = d; pcacheSave("ys_" + currentUser, d); renderYardStock(); showToast("\u2714 " + mn + " is in the yard.");
+    if (typeof wbBoard !== "undefined") wbBoard = null;
+  } catch (e) { showToast("No connection - not saved."); }
+  finally { hideBusyOverlay(); }
+}
+function ysAddHtml() {
+  const p = ysPack, y = new Date().getFullYear();
+  return '<div class="card cs-form"><b>Machine in the yard, not in the system</b><div class="wb-muted" style="font-size:12px">The Accountant is told to add it. It shows in the inventory now and can be used like any machine.</div>' +
+    '<label>Brand *</label><select id="ys-brand"><option value="">- pick -</option>' + p.brands.map(b => '<option>' + escHtml(b) + '</option>').join("") + '</select>' +
+    '<label>Model *</label><input type="text" id="ys-model" placeholder="e.g. 3DX Super">' +
+    '<label>Year of manufacture *</label><input type="number" inputmode="numeric" id="ys-yom" min="1990" max="' + y + '" placeholder="e.g. 2021">' +
+    '<label>Chassis No. * (full, as on the plate)</label><input type="text" id="ys-ch" style="text-transform:uppercase" placeholder="e.g. JCB3DXSSV03135198">' +
+    '<label>Registration No. *</label><div style="display:flex;gap:6px"><input type="text" id="ys-rc" style="text-transform:uppercase;flex:1;margin:0" placeholder="e.g. RJ14EA1234">' +
+    '<button type="button" class="btn btn-outline wb-small" style="margin:0 !important;width:auto" onclick="document.getElementById(\'ys-rc\').value=\'N/A\'">N/A</button></div>' +
+    '<button class="btn btn-primary" style="margin-top:12px" onclick="ysAdd()">Add machine</button></div>';
+}
+async function ysAdd() {
+  const v = id => (document.getElementById(id).value || "").trim();
+  const body = { brand: v("ys-brand"), model: v("ys-model"), yom: v("ys-yom"), chassis: v("ys-ch").toUpperCase(), rc: v("ys-rc").toUpperCase() };
+  if (!body.brand || !body.model || !body.yom || !body.chassis || !body.rc) { showToast("Fill in every box (Registration: N/A if none)."); return; }
+  if (!confirm("Add " + body.brand + " " + body.model + " (" + body.chassis + ")?")) return;
+  showBusyOverlay();
+  try {
+    const d = await callApi("ysAdd", body);
+    if (!d.success) { showToast(d.error || "Not saved."); return; }
+    ysPack = d; pcacheSave("ys_" + currentUser, d); ysTab = "in"; renderYardStock(); showToast("\u2714 Added - the Accountant is told to add it to the system.");
+  } catch (e) { showToast("No connection - not saved."); }
+  finally { hideBusyOverlay(); }
+}
+async function ysDecide(mn, decision) {
+  const msg = { remove: "Remove " + mn + " from the app? It comes back if the Yard Manager marks it Stock IN.", keep: "Keep " + mn + " and give the Yard Manager 3 more days?",
+    merge: "Merge " + mn + " with its IJ Mega Park row? Its history moves to the sheet's machine number." }[decision];
+  if (!confirm(msg)) return;
+  showBusyOverlay();
+  try {
+    const d = await callApi("ysDecide", { machine: mn, decision: decision });
+    if (!d.success) { showToast(d.error || "Not saved."); return; }
+    showToast(decision === "merge" ? "\u2714 Merged into " + d.merged + " (" + d.renamed + " entries moved)." : "\u2714 Saved.");
+    loadNotifications(true);
+  } catch (e) { showToast("No connection - try again."); }
+  finally { hideBusyOverlay(); }
 }
 
 function wbCopyInv(mn) {
@@ -4962,9 +5006,9 @@ function renderWorkshopBoard() {
   });
 
   html += wbReworkHtml(v, parked);
-  html += '<div class="wb-section">Waiting to come in · Inventory (' + v.inventory.length + ')</div>';
+  html += '<div class="wb-section">Waiting to come in · Inventory (' + v.inventory.length + ') <span class="wb-muted" style="font-weight:normal">marked Stock IN by the Yard Manager</span></div>';
   html += v.inventory.length ? v.inventory.map(m =>
-    '<div class="wb-inv"><div><b>' + escHtml(m.machineNumber) + '</b>' + wbPrioChip(m) + (m.cat ? ' <span class="im-tag">Cat ' + escHtml(m.cat) + '</span>' : '') + ' <span class="wb-muted">' + escHtml(m.model) + ' \u00B7 ' + escHtml(m.rcNo) + '</span>' +
+    '<div class="wb-inv"><div><b>' + escHtml(m.machineNumber) + '</b>' + wbPrioChip(m) + (m.cat ? ' <span class="im-tag">Cat ' + escHtml(m.cat) + '</span>' : '') + (m.yardAdded ? ' <span class="im-tag">not in system yet</span>' : '') + ' <span class="wb-muted">' + escHtml(m.model) + ' \u00B7 ' + escHtml(m.rcNo) + '</span>' +
     '<div class="wb-muted">YOM ' + escHtml(m.yom || '-') + ' \u00B7 HP ' + escHtml(m.hp || '-') + '</div>' +
     (m.daysWaiting != null ? '<div class="wb-muted">' + m.daysWaiting + ' days since stock-in' + (m.prioDays ? ' \u00B7 Purchase TAT ' + m.prioDays + ' d' : '') + '</div>' : '') +
     (m.needsType ? '<div class="wb-need">\u23F3 queued for ' + escHtml(m.needsType) + '</div>' : '') + '</div>' +
