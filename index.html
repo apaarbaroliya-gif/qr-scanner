@@ -1166,7 +1166,7 @@ const MODULE_META = {
   "Master Learning": { icon: "&#128202;", desc: "Admin: Master changes suggested from real parts and hours" },
   "Jobs Done": { icon: "&#128736;", desc: "Close each problem when fixed, with an after photo" },
   "Parts Return": { icon: "&#128230;", desc: "Parts room: confirm parts returned or sent to another machine" },
-  "Parts Needed": { icon: "&#128722;", desc: "Parts the approved jobs will need that are short in stock" },
+  "Parts Needed": { icon: "&#128722;", desc: "Ask for parts (photo + voice) - the Parts Coordinator orders them; vendors" },
   "Consumables": { icon: "&#129533;", desc: "Parts Executive: add 10 consumables a day that are not in Zoho, with photos" },
   "Outside Check": { icon: "&#127959;&#65039;", desc: "Parts Executive: count the big items kept outside every day, with photos" },
   "Audit": { icon: "&#128269;", desc: "Parts Head: count 30 items a day (12 by value + 18 by use) with photos" },
@@ -1702,6 +1702,12 @@ function renderNotifications(items, builtAt) {
       div.innerHTML = '<h4>' + escHtml(it.title || "") + '</h4>' + (it.detail ? '<p>' + escHtml(it.detail) + '</p>' : '') +
         '<div class="sr-row ap-row">' + (a.propose ? '<div><button class="btn btn-success" onclick="sbMegaDate(' + args + ',true)">\u2714 Approve ' + escHtml(fmtDay(a.propose)) + '</button></div>' : '') +
         '<div><button class="btn btn-outline" onclick="sbMegaDate(' + args + ',false)">\uD83D\uDCC5 Edit date</button></div></div>';
+      list.appendChild(div);
+      return;
+    }
+    if (it.action && it.action.kind === "pnInfo") {
+      div.innerHTML = '<h4>' + escHtml(it.title || "") + '</h4>' + (it.detail ? '<p>' + escHtml(it.detail) + '</p>' : '') +
+        '<button class="btn btn-primary" onclick="pnReplyForm(' + escAttr(JSON.stringify(it.action.id)) + ',' + escAttr(JSON.stringify(it.action.question || "")) + ')">Answer</button>';
       list.appendChild(div);
       return;
     }
@@ -6624,7 +6630,10 @@ function askForm(title, fields, okLabel, note) {
     w.innerHTML = '<div class="pd-box"><b>' + escHtml(title) + '</b>' + (note ? '<div class="wb-muted" style="font-size:13px;margin-top:6px">' + escHtml(note) + '</div>' : '') + fields.map(f => '<div class="af-q">' + escHtml(f.label) + '</div>' +
       (f.type === "datetime" ? '<input type="datetime-local" id="af-' + escAttr(f.id) + '" min="' + nowL + '" value="' + escAttr(f.value || "") + '" style="width:100%;margin-top:6px">' :
        f.type === "choice" ? '<div class="af-opts">' + f.options.map(o => '<button type="button" class="btn btn-outline" data-f="' + escAttr(f.id) + '" data-v="' + escAttr(o) + '">' + escHtml(o) + '</button>').join("") + '</div>'
-        : '<textarea id="af-' + escAttr(f.id) + '" maxlength="300" placeholder="' + escAttr(f.placeholder || "") + '"></textarea>')).join("") +
+        : f.type === "select" ? '<select id="af-' + escAttr(f.id) + '" style="width:100%;margin-top:6px"><option value="">- pick -</option>' + f.options.map(o => '<option' + (o === f.value ? ' selected' : '') + '>' + escHtml(o) + '</option>').join("") + '</select>'
+        : f.type === "date" ? '<input type="date" id="af-' + escAttr(f.id) + '" min="' + nowL.slice(0, 10) + '" value="' + escAttr(f.value || "") + '" style="width:100%;margin-top:6px">'
+        : '<textarea id="af-' + escAttr(f.id) + '" maxlength="300" placeholder="' + escAttr(f.placeholder || "") + '"></textarea>' +
+          (f.mic ? '<button type="button" class="btn btn-outline wb-small" style="margin-top:4px !important;width:auto" onclick="pnMic(\'af-' + escAttr(f.id) + '\',this)">\uD83C\uDFA4 Speak (Hindi)</button>' : ''))).join("") +
       '<div class="pd-err" id="af-err"></div><div style="display:flex;gap:8px;margin-top:10px">' +
       '<button class="btn btn-outline" style="margin:0" id="af-no">Cancel</button><button class="btn btn-primary" style="margin:0" id="af-ok">' + escHtml(okLabel || "OK") + '</button></div></div>';
     document.body.appendChild(w);
@@ -6637,6 +6646,10 @@ function askForm(title, fields, okLabel, note) {
     w.querySelector("#af-ok").onclick = () => {
       for (const f of fields) {
         if (f.type === "choice") { if (!vals[f.id]) { w.querySelector("#af-err").textContent = "Answer: " + f.label; return; } }
+        else if (f.type === "select" || f.type === "date") {
+          vals[f.id] = w.querySelector("#af-" + f.id).value;
+          if (!vals[f.id]) { w.querySelector("#af-err").textContent = "Pick: " + f.label; return; }
+        }
         else if (f.type === "datetime") {
           vals[f.id] = w.querySelector("#af-" + f.id).value;
           if (!vals[f.id]) { w.querySelector("#af-err").textContent = "Pick: " + f.label; return; }
@@ -8159,43 +8172,255 @@ async function imRemind() {
 // ============================================================
 // PARTS NEEDED (parts room) - parts the approved jobs will need, short in Zoho stock
 // ============================================================
-let pnPack = null;
+let pnPack = null, pnTab = "items", pnPend = [], vdPack = null, vdEdit = null, vdQ = "", vdShow = "missing", pnNew = null;
 async function openPartsNeeded(force) {
   const al = document.getElementById("alert-pn");
-  if (!pnPack) document.getElementById("pn-body").innerHTML = '<div class="notif-empty">Checking Zoho stock...</div>';
+  if (!pnPack) { const c = pcacheLoad("pn_" + currentUser); if (c && c.v) pnPack = c.v; }
+  await pnLoadPend();
+  if (pnPack) renderPartsNeeded();
+  else document.getElementById("pn-body").innerHTML = '<div class="notif-empty">Loading...</div>';
+  pnFlush();
   try {
     const data = await callApi("getPartsAlerts", { force: !!force });
-    if (!data.success) { showAlert(al, "error", data.error || "Could not load."); return; }
-    pnPack = data; hideAlert(al); renderPartsNeeded();
-  } catch (e) { showAlert(al, "error", "No connection."); }
+    if (!data.success) { if (!pnPack) showAlert(al, "error", data.error || "Could not load."); return; }
+    pnPack = data; pcacheSave("pn_" + currentUser, data); hideAlert(al);
+    if (document.getElementById("screen-pn").classList.contains("active") && pnTab !== "add" && !vdEdit) renderPartsNeeded();
+  } catch (e) { if (!pnPack) showAlert(al, "error", "No connection."); }
+}
+async function pnLoadPend() { pnPend = (await bgPhotos("pn")).sort((a, b) => a.takenAt - b.takenAt); }
+// voice typing (Hindi) into a text box - Chrome on Android; else the phone keyboard's mic
+let pnRec = null;
+function pnMic(targetId, btn) {
+  const SR = window.SpeechRecognition || window.webkitSpeechRecognition;
+  const el = document.getElementById(targetId);
+  if (!SR) { showToast("Use the \uD83C\uDFA4 on your phone keyboard to speak."); if (el) el.focus(); return; }
+  if (pnRec) { try { pnRec.stop(); } catch (e) {} pnRec = null; return; }
+  const r = new SR();
+  r.lang = "hi-IN"; r.interimResults = true; r.continuous = false;
+  const base = el.value ? el.value.trim() + " " : "";
+  const label = btn ? btn.textContent : "";
+  r.onresult = e => { let t = ""; for (let i = 0; i < e.results.length; i++) t += e.results[i][0].transcript; el.value = (base + t).slice(0, 300); };
+  r.onerror = e => { showToast(e.error === "not-allowed" ? "Allow the microphone for this app." : "Could not hear - try again."); };
+  r.onend = () => { pnRec = null; if (btn) { btn.textContent = label; btn.classList.remove("af-on"); } };
+  try { r.start(); pnRec = r; if (btn) { btn.textContent = "\u23F9 Listening... tap to stop"; btn.classList.add("af-on"); } }
+  catch (e) { showToast("Microphone busy - try again."); }
+}
+function pnLeft(due) {
+  if (!due) return "";
+  const m = Math.round((due - Date.now()) / 60000);
+  return m < 0 ? '<span class="wb-cant">' + (Math.round(-m / 6) / 10) + ' h late</span>' : '<span class="wb-need">' + (m < 60 ? m + ' min' : Math.round(m / 6) / 10 + ' h') + ' left to answer</span>';
 }
 function renderPartsNeeded() {
   const p = pnPack;
-  let h = '<div class="wb-muted">When an estimate is approved, the app checks the parts each job is likely to need (same job + same machine configuration before) against Zoho stock. These are short. When Zoho stock is enough, they close by themselves.</div>';
-  if (!p.open.length) h += '<div class="notif-empty">✅ No part is short for the approved jobs.</div>';
-  const byMn = {};
-  p.open.forEach(a => { (byMn[a.mn] = byMn[a.mn] || []).push(a); });
-  Object.keys(byMn).forEach(mn => {
-    h += '<div class="wb-section">' + escHtml(mn) + ' (' + byMn[mn].length + ')</div>';
-    byMn[mn].forEach(a => {
-      h += '<div class="card sr-card' + (a.status === "Open" ? ' pr-late' : '') + '"><div><b>' + escHtml(a.part) + '</b>' + (a.kind && a.kind !== "Zoho item" ? ' <span class="im-tag">' + escHtml(a.kind.toLowerCase()) + '</span>' : '') + '</div>' +
-        (a.photo ? '<a href="#" onclick="event.preventDefault();pnShowPhoto(' + escAttr(JSON.stringify(a.photo)) + ')">\uD83D\uDCF7 photo of the part</a> <span class="wb-muted">by ' + escHtml(a.by) + '</span>' : '') +
-        '<div>Need ' + a.qty + ' · <span class="' + (a.stock < a.qty ? 'wb-cant' : 'im-ok') + '">in stock ' + a.stock + '</span>' + (a.status === "Ordered" ? ' · 🚚 ordered' + (a.expected ? ', expected ' + escHtml(fmtDay(a.expected)) : '') : '') + '</div>' +
-        '<div class="wb-muted">' + escHtml(a.problem) + ' → ' + escHtml(a.job) + '</div>' +
-        '<div class="wb-muted" style="font-size:11px">' + escHtml(a.basis) + (a.key ? ' · ' + escHtml(a.key) : '') + '</div>';
-      if (a.photoReq === "Asked") h += '<div class="wb-need">📷 Photos asked from the workshop' + (a.photoAskedBy ? ' by ' + escHtml(who(a.photoAskedBy)) : '') + ' - waiting</div>';
-      else if (a.photoReq === "Received") h += '<a href="#" onclick="event.preventDefault();pnPartPhotos(' + escAttr(JSON.stringify(a.part)) + ')">📷 Photos from the workshop' + (a.photoSentBy ? ' (' + escHtml(who(a.photoSentBy)) + ')' : '') + ' - view</a>';
-      if (p.canAskPhotos && a.photoReq !== "Asked") h += '<div><a href="#" class="wb-muted" onclick="pnAskPhotos(\'' + a.id + '\');return false">📷 Ask the workshop for proper photos of this part</a></div>';
-      if (p.canDecide) h += '<div class="sr-row"><div><button class="btn btn-outline" onclick="pnDecide(\'' + a.id + '\',\'ordered\')">' + (a.status === "Ordered" ? '📅 New date' : '🚚 Ordered') + '</button></div>' +
-        '<div><button class="btn btn-success" onclick="pnDecide(\'' + a.id + '\',\'issued\')">✔ Issued</button></div></div>' +
-        '<a href="#" class="wb-muted" onclick="pnDecide(\'' + a.id + '\',\'notNeeded\');return false">not needed for this machine</a>';
-      h += '</div>';
-    });
-  });
-  if (p.done.length) h += '<div class="wb-section">Recently closed</div>' + p.done.map(a => '<div class="wb-inv"><div><b>' + escHtml(a.part) + '</b> <span class="wb-muted">' + escHtml(a.mn) + '</span>' +
-    '<div class="wb-muted">' + escHtml(a.status) + (a.prBy ? ' by ' + escHtml(who(a.prBy)) : '') + (a.note ? ': ' + escHtml(a.note) : '') + '</div></div></div>').join("");
+  if (!p) return;
+  if (vdEdit) { renderVendorForm(); return; }
+  let h = "";
+  const tabs = [["items", (p.onlyMine ? "My items" : "Items") + " (" + (p.open.length + pnPend.length) + ")"], ["add", "+ Add item"]];
+  if (p.canDecide) tabs.push(["vendors", "Vendors"]);
+  tabs.push(["closed", "Closed"]);
+  h += '<div class="wb-seg" style="margin:0 0 8px">' + tabs.map(t => '<button class="' + (pnTab === t[0] ? "on" : "") + '" onclick="pnTab=\'' + t[0] + '\';renderPartsNeeded()">' + t[1] + '</button>').join("") + '</div>';
+  if (bgErrs.pn && bgErrs.pn.length) h += '<div class="alert alert-error show" style="white-space:pre-line">Not saved on the server:\n' + bgErrs.pn.map(escHtml).join("\n") + '<br><a href="#" onclick="event.preventDefault();bgErrs.pn=[];renderPartsNeeded()">OK</a></div>';
+  if (pnTab === "add") h += pnAddHtml();
+  else if (pnTab === "vendors") { document.getElementById("pn-body").innerHTML = h + '<div id="vd-body"><div class="notif-empty">Loading vendors...</div></div>'; openVendors(); return; }
+  else if (pnTab === "closed") {
+    h += p.done.length ? p.done.map(a => '<div class="wb-inv"><div><b>' + escHtml(a.part) + '</b> <span class="wb-muted">' + escHtml(a.mn || "general") + ' \u00B7 \u00D7' + a.qty + '</span>' +
+      '<div class="wb-muted">' + escHtml(a.status) + (a.prBy ? ' by ' + escHtml(who(a.prBy)) : '') + (a.vendor ? ' \u00B7 ' + escHtml(a.vendor) : '') + (a.note ? ': ' + escHtml(a.note) : '') + '</div></div></div>').join("") : '<div class="notif-empty">Nothing closed yet.</div>';
+  } else h += pnItemsHtml();
   document.getElementById("pn-body").innerHTML = h;
 }
+function pnItemsHtml() {
+  const p = pnPack;
+  let h = p.onlyMine ? '<div class="wb-muted">Parts you asked for. The Parts Coordinator answers within ' + (p.tatHours || 24) + ' h.</div>'
+    : '<div class="wb-muted">Answer every new item within ' + (p.tatHours || 24) + ' h: Ordered (vendor + date), Issued from stock, or Ask for more info.</div>';
+  pnPend.forEach(x => {
+    h += '<div class="card sr-card"><div><b>' + escHtml(x.text) + '</b> \u23F3 <span class="wb-muted">\u00D7' + x.qty + (x.machine ? ' \u00B7 ' + escHtml(x.machine) : ' \u00B7 general') + '</span></div>' +
+      '<img src="data:image/jpeg;base64,' + x.base64 + '" style="max-width:120px;max-height:90px;border-radius:6px;margin-top:4px;opacity:.8"><div class="wb-muted" style="font-size:12px">saved on this phone - uploading</div></div>';
+  });
+  if (!p.open.length && !pnPend.length) return h + '<div class="notif-empty">\u2705 Nothing waiting.</div>';
+  const groups = {};
+  p.open.forEach(a => { const g = a.mn || "General (not for a machine)"; (groups[g] = groups[g] || []).push(a); });
+  Object.keys(groups).sort((a, b) => (a[0] === "G") - (b[0] === "G") || a.localeCompare(b)).forEach(g => {
+    const list = groups[g].sort((a, b) => (a.due || 9e15) - (b.due || 9e15));
+    h += '<div class="wb-section">' + escHtml(g) + ' (' + list.length + ')</div>';
+    list.forEach(a => { h += pnCard(a); });
+  });
+  return h;
+}
+function pnCard(a) {
+  const p = pnPack, emp = a.kind === "Workshop item", late = a.due && a.due < Date.now();
+  let h = '<div class="card sr-card' + (late || (a.status === "Open" && !emp && !a.info) ? ' pr-late' : '') + '"><div><b>' + escHtml(a.part) + '</b>' + (a.kind && a.kind !== "Zoho item" ? ' <span class="im-tag">' + escHtml(a.kind.toLowerCase()) + '</span>' : '') + '</div>' +
+    (a.photo ? '<a href="#" onclick="event.preventDefault();pnShowPhoto(' + escAttr(JSON.stringify(a.photo)) + ')">\uD83D\uDCF7 photo</a> ' : '') + '<span class="wb-muted">by ' + escHtml(who(a.by || "")) + (a.at ? ' \u00B7 ' + auFmt(a.at) : '') + '</span>' +
+    '<div>Need ' + a.qty + (emp ? '' : ' \u00B7 <span class="' + (a.stock < a.qty ? 'wb-cant' : 'im-ok') + '">in stock ' + a.stock + '</span>') +
+    (a.status === "Ordered" ? ' \u00B7 \uD83D\uDE9A ordered' + (a.vendor ? ' from ' + escHtml(a.vendor) : '') + (a.expected ? ', expected ' + escHtml(fmtDay(a.expected)) : '') : '') + '</div>';
+  if (!emp) h += '<div class="wb-muted">' + escHtml(a.problem) + (a.job ? ' \u2192 ' + escHtml(a.job) : '') + '</div>';
+  if (a.status === "Open" && a.due) h += '<div style="font-size:12px">' + pnLeft(a.due) + '</div>';
+  if (a.info) {
+    h += '<div class="wb-need" style="margin-top:4px">\u2753 ' + escHtml(a.info) + ' <span class="wb-muted">(' + escHtml(who(a.infoBy || "")) + ')</span></div>';
+    if (a.reply) h += '<div class="im-ok">\u21AA ' + escHtml(a.reply) + (a.replyPhoto ? ' <a href="#" onclick="event.preventDefault();pnShowPhoto(' + escAttr(JSON.stringify(a.replyPhoto)) + ')">\uD83D\uDCF7</a>' : '') + '</div>';
+    else if (p.onlyMine || a.by === currentUser) h += '<button class="btn btn-primary" onclick="pnReplyForm(\'' + a.id + '\')">Answer the question</button>';
+    else h += '<div class="wb-muted" style="font-size:12px">waiting for ' + escHtml(who(a.by || "")) + ' to answer</div>';
+  }
+  if (a.photoReq === "Asked") h += '<div class="wb-need">\uD83D\uDCF7 Photos asked from the workshop - waiting</div>';
+  else if (a.photoReq === "Received") h += '<a href="#" onclick="event.preventDefault();pnPartPhotos(' + escAttr(JSON.stringify(a.part)) + ')">\uD83D\uDCF7 Photos from the workshop - view</a>';
+  if (p.canAskPhotos && !emp && a.photoReq !== "Asked") h += '<div><a href="#" class="wb-muted" onclick="pnAskPhotos(\'' + a.id + '\');return false">\uD83D\uDCF7 Ask the workshop for proper photos of this part</a></div>';
+  if (p.canDecide) h += '<div class="sr-row"><div><button class="btn btn-outline" onclick="pnDecide(\'' + a.id + '\',\'ordered\')">' + (a.status === "Ordered" ? '\uD83D\uDCC5 New date' : '\uD83D\uDE9A Ordered') + '</button></div>' +
+    '<div><button class="btn btn-success" onclick="pnDecide(\'' + a.id + '\',\'issued\')">\u2714 Issued</button></div></div>' +
+    (a.by && a.by !== currentUser ? '<a href="#" class="wb-muted" onclick="pnAsk(\'' + a.id + '\');return false">\u2753 Ask ' + escHtml(who(a.by)) + ' for more info / photo</a>' : '');
+  return h + '</div>';
+}
+// ---- add an item: photo + description (voice) + qty + machine (optional); saved on the phone, uploaded in the background ----
+function pnAddHtml() {
+  const p = pnPack, n = pnNew || (pnNew = {});
+  return '<div class="card cs-form"><b>Part needed</b>' +
+    '<div style="margin-top:8px">' + (n.base64 ? '<img src="data:image/jpeg;base64,' + n.base64 + '" style="max-width:100%;max-height:200px;border-radius:8px">' : '') +
+    '<button class="btn btn-outline" onclick="pnTakePhoto()">\uD83D\uDCF7 ' + (n.base64 ? 'Take again' : 'Take photo of the part *') + '</button></div>' +
+    '<label>What part? (speak or type) *</label><textarea id="pn-text" maxlength="300" placeholder="\u0909\u0926\u093E\u0939\u0930\u0923: \u092C\u0915\u0947\u091F \u0915\u093E \u092A\u093F\u0928 40 \u090F\u092E\u090F\u092E" oninput="pnNew.text=this.value">' + escHtml(n.text || "") + '</textarea>' +
+    '<button class="btn btn-outline wb-small" style="width:auto;margin-top:4px !important" onclick="pnMic(\'pn-text\',this)">\uD83C\uDFA4 Speak (Hindi)</button>' +
+    '<div class="cs-2"><div><label>Quantity *</label><input type="number" inputmode="decimal" min="1" id="pn-qty" value="' + escAttr(n.qty || "") + '" oninput="pnNew.qty=this.value"></div>' +
+    '<div><label>For machine</label><select id="pn-mn" onchange="pnNew.machine=this.value"><option value="">General (no machine)</option>' +
+    (p.machines || []).map(m => '<option' + (m === n.machine ? ' selected' : '') + '>' + escHtml(m) + '</option>').join("") + '</select></div></div>' +
+    '<button class="btn btn-primary" style="margin-top:10px" onclick="pnSaveNew()">Send to Parts Coordinator</button></div>';
+}
+function pnTakePhoto() {
+  let inp = document.getElementById("pn-cam");
+  if (!inp) { inp = document.createElement("input"); inp.type = "file"; inp.accept = "image/*"; inp.setAttribute("capture", "environment"); inp.id = "pn-cam"; inp.style.display = "none"; document.body.appendChild(inp); }
+  inp.onchange = async () => {
+    const f = inp.files && inp.files[0]; if (!f) return;
+    const t = document.getElementById("pn-text"); if (t) pnNew.text = t.value;
+    try { pnNew.base64 = await inspCompress(f); if (pnTab === "add") renderPartsNeeded(); } catch (e) { showToast("Could not read the photo."); }
+  };
+  inp.value = ""; inp.click();
+}
+async function pnSaveNew() {
+  const n = pnNew || {};
+  n.text = (document.getElementById("pn-text").value || "").trim(); n.qty = document.getElementById("pn-qty").value; n.machine = document.getElementById("pn-mn").value;
+  if (!n.base64) { showToast("Take a photo of the part first."); return; }
+  if (n.text.length < 2) { showToast("Speak or type what part is needed."); return; }
+  if (!(Number(n.qty) > 0)) { showToast("Type the quantity."); return; }
+  await bgAddPhoto({ mod: "pn", text: n.text, qty: Number(n.qty), machine: n.machine || "", base64: n.base64 });
+  pnNew = null; pnTab = "items";
+  await pnLoadPend(); renderPartsNeeded();
+  showToast("\u2714 Saved - sending to the Parts Coordinator in the background.");
+  pnFlush();
+}
+function pnFlush() {
+  bgErrs.pn = bgErrs.pn || [];
+  return bgRun("pn", async () => "ok", async ph => {
+    const d = await bgCall("pnAdd", { machine: ph.machine, text: ph.text, qty: ph.qty, base64: ph.base64, clientId: ph.clientId });
+    if (!d) return "offline";
+    if (!d.success) return "drop:" + ph.text + " - " + (d.error || "not saved");
+    return "ok";
+  }, async () => {
+    await pnLoadPend();
+    const d = await bgCall("getPartsAlerts", {});
+    if (d && d.success) { pnPack = d; pcacheSave("pn_" + currentUser, d); }
+    if (document.getElementById("screen-pn").classList.contains("active") && pnTab !== "add" && pnTab !== "vendors" && !vdEdit) renderPartsNeeded();
+  });
+}
+async function pnAsk(id) {
+  const f = await askForm("Ask for more info", [{ id: "q", label: "What do you need to know? (e.g. send a photo of the part number)", type: "text", min: 3, mic: true }], "Send");
+  if (!f) return;
+  showBusyOverlay();
+  try {
+    const d = await callApi("pnAsk", { id: id, question: f.q });
+    if (!d.success) { showToast(d.error || "Not sent."); return; }
+    pnPack = d; pcacheSave("pn_" + currentUser, d); renderPartsNeeded(); showToast("Asked - the 24 h restart when they answer."); loadNotifications(true);
+  } catch (e) { showToast("No connection."); }
+  finally { hideBusyOverlay(); }
+}
+// answer the coordinator's question: text / voice + optional photo
+async function pnReplyForm(id, question) {
+  const a = pnPack && pnPack.open.filter(x => x.id === id)[0];
+  const q = question || (a ? a.info : "");
+  const f = await askForm("Answer the Parts Coordinator", [{ id: "t", label: q, type: "text", min: 0, mic: true }], "Next", "You can also add a photo in the next step.");
+  if (!f) return;
+  let b64 = "";
+  if (confirm("Add a photo too?")) {
+    b64 = await new Promise(res => {
+      const inp = document.createElement("input"); inp.type = "file"; inp.accept = "image/*"; inp.setAttribute("capture", "environment");
+      inp.onchange = async () => { const fl = inp.files && inp.files[0]; if (!fl) return res(""); try { res(await inspCompress(fl)); } catch (e) { res(""); } };
+      inp.click();
+    });
+  }
+  if (f.t.length < 2 && !b64) { showToast("Write the answer or add a photo."); return; }
+  showBusyOverlay();
+  try {
+    const d = await callApi("pnReply", { id: id, text: f.t, base64: b64 });
+    if (!d.success) { showToast(d.error || "Not sent."); return; }
+    pnPack = d; pcacheSave("pn_" + currentUser, d);
+    if (document.getElementById("screen-pn").classList.contains("active")) renderPartsNeeded();
+    showToast("\u2714 Sent to the Parts Coordinator."); loadNotifications(true);
+  } catch (e) { showToast("No connection - try again."); }
+  finally { hideBusyOverlay(); }
+}
+
+// ---- VENDORS (Parts Coordinator / Parts Head) ----
+async function openVendors() {
+  if (!vdPack) { const c = pcacheLoad("vd_" + currentUser); if (c && c.v) vdPack = c.v; }
+  if (vdPack) renderVendors();
+  try {
+    const d = await callApi("getVendors", {});
+    if (!d.success) { const b = document.getElementById("vd-body"); if (b) b.innerHTML = '<div class="pd-err">' + escHtml(d.error || "") + '</div>'; return; }
+    vdPack = d; pcacheSave("vd_" + currentUser, d);
+    if (pnTab === "vendors" && !vdEdit) renderVendors();
+  } catch (e) { if (!vdPack) { const b = document.getElementById("vd-body"); if (b) b.innerHTML = '<div class="pd-err">No connection.</div>'; } }
+}
+function renderVendors() {
+  const b = document.getElementById("vd-body"); if (!b || !vdPack) return;
+  const all = vdPack.vendors, miss = all.filter(v => v.missing.length);
+  let list = vdShow === "missing" ? miss : all;
+  if (vdQ.trim()) { const w = vdQ.trim().toUpperCase().split(/\s+/); list = all.filter(v => { const t = [v.name, v.aliases, v.location, v.deals, v.phone].join(" ").toUpperCase(); return w.every(k => t.includes(k)); }); }
+  let h = '<button class="btn btn-primary" onclick="vdOpen(null)">+ New vendor</button>' +
+    '<div class="wb-seg" style="margin:8px 0"><button class="' + (vdShow === "missing" ? "on" : "") + '" onclick="vdShow=\'missing\';renderVendors()">Missing info (' + miss.length + ')</button>' +
+    '<button class="' + (vdShow === "all" ? "on" : "") + '" onclick="vdShow=\'all\';renderVendors()">All (' + all.length + ')</button></div>' +
+    '<input type="search" id="vd-q" placeholder="Search vendor, place, phone..." value="' + escAttr(vdQ) + '" oninput="vdQ=this.value;renderVendors();const e=document.getElementById(\'vd-q\');e.focus();e.setSelectionRange(e.value.length,e.value.length)">';
+  h += list.slice(0, 120).map(v => '<div class="wb-inv" style="cursor:pointer" onclick="vdOpen(' + escAttr(JSON.stringify(v.name)) + ')"><div><b>' + escHtml(v.name) + '</b> <span class="wb-muted">' + escHtml([v.location, v.state].filter(x => x && x !== "N/A").join(", ")) + '</span>' +
+    '<div class="wb-muted" style="font-size:12px">' + escHtml([v.phone && v.phone !== "N/A" ? "\u260E " + v.phone : "", v.deals && v.deals !== "N/A" ? v.deals : ""].filter(Boolean).join(" \u00B7 ")) + '</div>' +
+    (v.missing.length ? '<div class="wb-cant" style="font-size:12px">missing: ' + escHtml(v.missing.slice(0, 5).join(", ")) + (v.missing.length > 5 ? " +" + (v.missing.length - 5) : "") + '</div>' : '<div class="im-ok" style="font-size:12px">\u2714 complete</div>') +
+    '</div><b>\u203A</b></div>').join("") || '<div class="notif-empty">' + (vdShow === "missing" ? "\u2705 Every vendor is complete." : "No vendor.") + '</div>';
+  b.innerHTML = h;
+}
+function vdOpen(name) {
+  const v = name ? vdPack.vendors.filter(x => x.name === name)[0] : null;
+  vdEdit = { original: v ? v.name : "", v: v ? Object.assign({}, v) : { type: "Parts" } };
+  renderPartsNeeded(); window.scrollTo(0, 0);
+}
+function renderVendorForm() {
+  const p = vdPack, v = vdEdit.v;
+  let h = '<div class="card cs-form"><b>' + (vdEdit.original ? escHtml(vdEdit.original) : 'New vendor') + '</b>' +
+    '<div class="wb-muted" style="font-size:12px">Fill every box, or tap N/A when it does not apply. Name, type, phone and location are needed.</div>';
+  p.fields.forEach(f => {
+    const val = v[f.key] === undefined ? "" : String(v[f.key]);
+    h += '<label>' + escHtml(f.label) + (f.na ? '' : ' *') + '</label><div style="display:flex;gap:6px;align-items:center">';
+    if (f.type === "list") h += '<select id="vdf-' + f.key + '" style="flex:1;margin:0">' + p.types.map(t => '<option' + (t === val ? ' selected' : '') + '>' + t + '</option>').join("") + '</select>';
+    else h += '<input type="' + (f.type === "phone" ? "tel" : "text") + '"' + (f.type === "num" ? ' inputmode="decimal"' : '') + ' id="vdf-' + f.key + '" value="' + escAttr(val) + '" style="flex:1;margin:0"' +
+      (f.type === "gst" ? ' maxlength="15" style="text-transform:uppercase"' : '') + (f.key === "map" ? ' placeholder="paste the Google Maps link"' : f.type === "num" ? ' placeholder="days"' : '') + '>';
+    if (f.na) h += '<button type="button" class="btn btn-outline wb-small" style="margin:0 !important;width:auto" onclick="document.getElementById(\'vdf-' + f.key + '\').value=\'N/A\'">N/A</button>';
+    h += '</div>';
+  });
+  h += '<div style="display:flex;gap:8px;margin-top:12px"><button class="btn btn-outline" style="margin:0" onclick="vdEdit=null;renderPartsNeeded()">Cancel</button>' +
+    '<button class="btn btn-primary" style="margin:0" onclick="vdSave()">Save vendor</button></div></div>';
+  document.getElementById("pn-body").innerHTML = h;
+}
+async function vdSave() {
+  const p = vdPack, v = {};
+  for (const f of p.fields) {
+    const el = document.getElementById("vdf-" + f.key);
+    v[f.key] = (el.value || "").trim();
+    if (!v[f.key]) { showToast("Fill in \"" + f.label + "\"" + (f.na ? " or tap N/A" : "") + "."); el.focus(); return; }
+    if (v[f.key].toUpperCase() === "N/A" && !f.na) { showToast("\"" + f.label + "\" is needed."); el.focus(); return; }
+  }
+  showBusyOverlay();
+  try {
+    const d = await callApi("saveVendor", { vendor: v, original: vdEdit.original });
+    if (!d.success) { showToast(d.error || "Not saved."); return; }
+    vdPack = d; pcacheSave("vd_" + currentUser, d); vdEdit = null;
+    if (pnPack) pnPack.vendors = d.vendors.map(x => x.name).sort();
+    renderPartsNeeded(); showToast("\u2714 Vendor saved.");
+  } catch (e) { showToast("No connection - not saved."); }
+  finally { hideBusyOverlay(); }
+}
+
 // ============================================================
 // AUDIT - Parts Head counts 20 items by value + 30 by consumption a day, with photos
 // ============================================================
@@ -8330,7 +8555,7 @@ function bgPush(mod, a) { const q = bgQ(mod); a.cid = a.cid || wbNewId(); q.push
 async function bgPhotos(mod) { try { return ((await inspDbOp("readonly", s => s.getAll())) || []).filter(p => p.mod === mod && p.user === currentUser); } catch (e) { return []; } }
 async function bgAddPhoto(rec) { await inspDbOp("readwrite", s => s.put(Object.assign({ clientId: wbNewId(), user: currentUser, takenAt: Date.now() }, rec))); }
 async function bgDelPhoto(cid) { try { await inspDbOp("readwrite", s => s.delete(cid)); } catch (e) { /* gone */ } }
-const bgBusy = {}, bgErrs = { cs: [], oc: [] };
+const bgBusy = {}, bgErrs = { cs: [], oc: [], pn: [] };
 // runs one module's queue: fn(action) / fnPhoto(photo) return "ok" | "drop:<error>" | "wait" | "offline"
 async function bgRun(mod, fnAction, fnPhoto, after) {
   if (bgBusy[mod] || !currentUser) return;
@@ -8361,8 +8586,8 @@ async function bgCall(action, body) {
   try { const d = await callApi(action, body); return d; }
   catch (e) { return null; }   // no connection
 }
-window.addEventListener("online", () => { if (currentUser) { csFlush(); ocFlush(); } });
-setInterval(() => { if (currentUser && navigator.onLine !== false) { if (bgQ("cs").length) csFlush(); if (bgQ("oc").length) ocFlush(); } }, 60000);
+window.addEventListener("online", () => { if (currentUser) { csFlush(); ocFlush(); pnFlush(); } });
+setInterval(() => { if (currentUser && navigator.onLine !== false) { if (bgQ("cs").length) csFlush(); if (bgQ("oc").length) ocFlush(); bgPhotos("pn").then(a => { if (a.length) pnFlush(); }); } }, 60000);
 
 // ============================================================
 // CONSUMABLES (22 Dec 2026) - items not in Zoho, 10 a day, max 3 photos
@@ -8922,17 +9147,23 @@ async function pnShowPhoto(fileId) {
 }
 async function pnDecide(id, decision) {
   const body = { id: id, decision: decision };
-  if (decision === "ordered") { const e = await pickDate("When is the part expected?", { min: 0 }); if (!e) return; body.expected = e; }
-  if (decision === "notNeeded") { const n = prompt("Why not needed? (e.g. different part fits this machine)"); if (!n || n.trim().length < 3) return; body.note = n.trim(); }
+  if (decision === "ordered") {
+    if (!(pnPack.vendors || []).length) { showToast("No vendor in the list - add one in the Vendors tab."); return; }
+    const a = pnPack.open.filter(x => x.id === id)[0] || {};
+    const f = await askForm("Ordered: " + (a.part || ""), [{ id: "vendor", label: "Vendor", type: "select", options: pnPack.vendors, value: a.vendor },
+      { id: "date", label: "Expected date", type: "date", value: a.expected && /^\d{4}-/.test(a.expected) ? a.expected : "" }], "Save", "New vendor? Add it in the Vendors tab first.");
+    if (!f) return;
+    body.vendor = f.vendor; body.expected = f.date;
+  }
+  if (decision === "issued" && !confirm("Issued from stock?")) return;
   showBusyOverlay();
   try {
     const data = await callApi("decidePartsAlert", body);
     if (!data.success) { showAlert(document.getElementById("alert-pn"), "error", data.error || "Could not save."); return; }
-    pnPack = data; renderPartsNeeded(); showToast("Saved."); loadNotifications(true);
+    pnPack = data; pcacheSave("pn_" + currentUser, data); renderPartsNeeded(); showToast("Saved."); loadNotifications(true);
   } catch (e) { showAlert(document.getElementById("alert-pn"), "error", "No connection."); }
   finally { hideBusyOverlay(); }
 }
-
 
 initApp();
 
