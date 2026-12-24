@@ -1705,6 +1705,15 @@ function renderNotifications(items, builtAt) {
       list.appendChild(div);
       return;
     }
+    if (it.action && ["ysPurchase", "ysAck", "ysBudget", "rfsAck"].indexOf(it.action.kind) !== -1) {
+      const a = it.action, aj = escAttr(JSON.stringify(a));
+      const btn = a.kind === "ysPurchase" ? '<div class="sr-row ap-row"><div><button class="btn btn-danger" onclick="ysPurchase(' + aj + ',\'cancel\')">\u2716 Cancelled</button></div><div><button class="btn btn-outline" onclick="ysPurchase(' + aj + ',\'delay\')">\u23F3 Delayed</button></div></div>'
+        : a.kind === "ysBudget" ? '<button class="btn btn-primary" onclick="ysBudget(' + aj + ')">Add Refurb Budget</button>'
+        : '<button class="btn btn-success" onclick="ysAckBtn(' + aj + ')">\u2714 ' + escHtml(a.label || "Noted") + '</button>';
+      div.innerHTML = '<h4>' + escHtml(it.title || "") + '</h4>' + (it.detail ? '<p>' + escHtml(it.detail) + '</p>' : '') + btn;
+      list.appendChild(div);
+      return;
+    }
     if (it.action && it.action.kind === "ysDecide") {
       const a = it.action, mj = escAttr(JSON.stringify(a.machine));
       const lab = { remove: ["btn-danger", "\u2716 Remove from app"], keep: ["btn-outline", "Keep (3 more days)"], merge: ["btn-success", "\u2714 Approve merge"] };
@@ -3597,10 +3606,12 @@ async function loadInventoryMachines(force) {
 function ysDays(ts) { return ts ? Math.max(0, Math.floor((Date.now() - ts) / 86400000)) : null; }
 function renderYardStock() {
   const p = ysPack; if (!p) return;
-  const wait = p.list.filter(x => x.status === "Waiting Stock IN"), inn = p.list.filter(x => x.status === "In"), rem = p.list.filter(x => x.status === "Removed");
+  const wait = p.list.filter(x => x.status === "Waiting Stock IN"), inn = p.list.filter(x => x.status === "In"), rem = p.list.filter(x => x.status === "Removed" || x.status === "Cancelled");
+  const late = p.list.filter(x => x.status === "Not received" || x.status === "Delayed");
   const yard = inn.filter(x => x.source === "Yard added");
   document.getElementById("inventory-count").textContent = inn.length + " in the yard \u00B7 " + wait.length + " to mark Stock IN" + (yard.length ? " \u00B7 " + yard.length + " not in the system yet" : "");
   const tabs = [["wait", "To mark IN (" + wait.length + ")"], ["in", "In yard (" + inn.length + ")"]];
+  if (late.length) tabs.push(["late", "Not received (" + late.length + ")"]);
   if (p.canAdd) tabs.push(["add", "+ Add machine"]);
   if (p.isAdmin && rem.length) tabs.push(["removed", "Removed (" + rem.length + ")"]);
   let h = '<div class="wb-seg" style="margin:0 0 8px">' + tabs.map(t => '<button class="' + (ysTab === t[0] ? "on" : "") + '" onclick="ysTab=\'' + t[0] + '\';renderYardStock()">' + t[1] + '</button>').join("") + '</div>';
@@ -3614,7 +3625,7 @@ function renderYardStock() {
 }
 function ysList() {
   const p = ysPack, el = document.getElementById("ys-list"); if (!el) return;
-  let list = p.list.filter(x => ysTab === "wait" ? x.status === "Waiting Stock IN" : ysTab === "removed" ? x.status === "Removed" : x.status === "In");
+  let list = p.list.filter(x => ysTab === "wait" ? x.status === "Waiting Stock IN" : ysTab === "removed" ? (x.status === "Removed" || x.status === "Cancelled") : ysTab === "late" ? (x.status === "Not received" || x.status === "Delayed") : x.status === "In");
   if (ysQ.trim()) { const w = ysQ.trim().toUpperCase().split(/\s+/); list = list.filter(x => { const t = [x.machineNumber, x.rcNo, x.model, x.brand, x.chassis].join(" ").toUpperCase(); return w.every(k => t.includes(k)); }); }
   el.innerHTML = list.length ? list.map(x => {
     const late = x.status === "Waiting Stock IN" && x.due && x.due < Date.now();
@@ -3622,9 +3633,13 @@ function ysList() {
       '<div class="task-sub">RC: ' + escHtml(x.rcNo || "\u2014") + ' | ' + escHtml([x.brand, x.model].filter(Boolean).join(" ") || "\u2014") + ' | YOM: ' + escHtml(String(x.yom || "\u2014")) + (x.hp ? ' | HP: ' + escHtml(String(x.hp)) : '') + '</div>' +
       '<div class="task-meta">' + (x.accountsStockIn ? 'Stock In (Accounts): ' + escHtml(x.accountsStockIn) + ' \u00B7 ' : '') +
       (x.status === "In" ? '\u2714 in yard since ' + escHtml(fmtDay(new Date(x.inAt).toISOString().slice(0, 10))) + ' (' + escHtml(who(x.inBy)) + ')' :
-        x.status === "Removed" ? 'removed by ' + escHtml(who(x.removedBy)) : 'waiting ' + ysDays(x.firstSeen) + ' day(s)' + (late ? ' \u00B7 with the Admin' : '')) +
+        x.status === "Removed" ? 'removed by ' + escHtml(who(x.removedBy)) : x.status === "Cancelled" ? '\u2716 purchase cancelled: ' + escHtml(x.reason) :
+        x.status === "Not received" ? '\u2753 not received - Purchase Manager to give the reason' : x.status === "Delayed" ? '\u23F3 delayed: ' + escHtml(x.reason) + (x.expectedAt ? ' \u00B7 expected ' + escHtml(new Date(x.expectedAt).toLocaleDateString("en-IN")) : '') :
+        'waiting ' + ysDays(x.firstSeen) + ' day(s)' + (late ? ' \u00B7 with the Admin' : '')) +
+      (x.source === "Yard added" ? ' \u00B7 ' + (x.budget ? 'budget ' + sbMoney(x.budget) + (x.cat ? ' \u00B7 Cat ' + escHtml(x.cat) : '') : '\u23F3 Purchase Manager to add the Refurb Budget') : '') +
       (x.source === "Yard added" ? '<br>\u23F3 Accountant to add it to the system (chassis ' + escHtml(x.chassis) + ')' : '') + '</div>' +
-      (p.canMark && x.status !== "In" && x.source !== "Yard added" ? '<button class="btn btn-success" style="margin-top:8px" onclick="ysIn(' + escAttr(JSON.stringify(x.machineNumber)) + ')">\u2714 Stock IN - it is in the yard</button>' : '') + '</div>';
+      (p.canMark && x.status !== "In" && x.status !== "Cancelled" && x.source !== "Yard added" ? '<button class="btn btn-success" style="margin-top:8px" onclick="ysIn(' + escAttr(JSON.stringify(x.machineNumber)) + ')">\u2714 Stock IN - it is in the yard</button>' : '') +
+      (p.canMark && x.canNotReceive ? '<button class="btn btn-outline" style="margin-top:6px" onclick="ysNotRcvd(' + escAttr(JSON.stringify(x.machineNumber)) + ')">\u2716 Not received (' + (p.notReceivedDays || 7) + '+ days after accounts stock-in)</button>' : '') + '</div>';
   }).join("") : '<div class="notif-empty">' + (ysTab === "wait" ? "\u2705 Every inventory machine is marked." : "Nothing here.") + '</div>';
 }
 async function ysIn(mn) {
@@ -3660,6 +3675,38 @@ async function ysAdd() {
     ysPack = d; pcacheSave("ys_" + currentUser, d); ysTab = "in"; renderYardStock(); showToast("\u2714 Added - the Accountant is told to add it to the system.");
   } catch (e) { showToast("No connection - not saved."); }
   finally { hideBusyOverlay(); }
+}
+async function ysCall(action, body, ok) {
+  showBusyOverlay();
+  try {
+    const d = await callApi(action, body);
+    if (!d.success) { showToast(d.error || "Not saved."); return false; }
+    showToast(ok); loadNotifications(true);
+    if (d.list) { ysPack = d; pcacheSave("ys_" + currentUser, d); if (document.getElementById("screen-inventory").classList.contains("active")) renderYardStock(); }
+    return true;
+  } catch (e) { showToast("No connection - try again."); return false; }
+  finally { hideBusyOverlay(); }
+}
+async function ysPurchase(a, decision) {
+  const fields = [{ id: "reason", label: decision === "cancel" ? "Why is the purchase cancelled?" : "Reason for the delay", type: "text", min: 3 }];
+  if (decision === "delay") fields.push({ id: "date", label: "Expected delivery date (the Yard Manager is reminded then)", type: "date" });
+  const f = await askForm(a.machine + (decision === "cancel" ? " - Cancelled" : " - Delayed"), fields, decision === "cancel" ? "Cancel the machine" : "Save");
+  if (!f) return;
+  ysCall("ysPurchase", { machine: a.machine, decision: decision, reason: f.reason, expected: f.date || "" }, decision === "cancel" ? "Cancelled - the Accountant is told." : "Saved - the Admin is told.");
+}
+async function ysBudget(a) {
+  const f = await askForm("Refurb Budget - " + a.machine, [{ id: "b", label: "Budget in Rs (gives the category A/B/C/D)", type: "text", min: 3 }], "Save");
+  if (!f) return;
+  ysCall("ysBudget", { machine: a.machine, budget: f.b }, "\u2714 Budget saved.");
+}
+function ysAckBtn(a) {
+  if (a.kind === "rfsAck") return ysCall("rfsAck", { machine: a.machine }, "\u2714 Noted.");
+  ysCall("ysAck", { machine: a.machine, what: a.what }, "\u2714 Done.");
+}
+async function ysNotRcvd(mn) {
+  const f = await askForm(mn + " - not received", [{ id: "note", label: "Note (optional)", type: "text", min: 0 }], "Not received", "The Purchase Manager is asked for the reason (Cancelled or Delayed).");
+  if (!f) return;
+  ysCall("ysNotReceived", { machine: mn, note: f.note }, "Sent to the Purchase Manager.");
 }
 async function ysDecide(mn, decision) {
   const msg = { remove: "Remove " + mn + " from the app? It comes back if the Yard Manager marks it Stock IN.", keep: "Keep " + mn + " and give the Yard Manager 3 more days?",
@@ -5599,6 +5646,11 @@ function sbLocalView() {
   const now = Date.now();
   const pending = {};
   wbQueue().forEach(a => {
+    if (a.type === "BOOK_FROM_YARD" && !v.machines.some(m => m.machineNumber === a.machine)) {
+      const inv = (v.yardInventory || []).filter(m => m.machineNumber === a.machine)[0] || {};
+      v.machines.push({ machineNumber: a.machine, rcNo: inv.rcNo || "", model: inv.model || "", stage: "Out", salesStage: "Booked", bookedAt: now, rework: [], fromYard: true });
+      v.yardInventory = (v.yardInventory || []).filter(m => m.machineNumber !== a.machine);
+    }
     const x = v.machines.filter(m => m.machineNumber === a.machine)[0];
     if (!x) return;
     pending[a.machine] = true;
@@ -5665,10 +5717,21 @@ function renderSalesBoard() {
         '</div><div class="wb-muted">&rsaquo;</div></div>';
     });
   });
+  // 24 Dec 2026: machines in the yard (Stock IN) can be booked straight away
+  const yi = v.yardInventory || [];
+  h += '<div class="wb-section">\uD83C\uDFED In the yard - inventory (' + yi.length + ')</div>';
+  h += yi.length ? yi.map(m => '<div class="wb-inv"><div><b>' + escHtml(m.machineNumber) + '</b>' + (m.cat ? ' <span class="im-tag">Cat ' + escHtml(m.cat) + '</span>' : '') + (m.yardAdded ? ' <span class="im-tag">not in system yet</span>' : '') +
+    ' <span class="wb-muted">' + escHtml(m.model || "") + ' \u00B7 ' + escHtml(m.rcNo || "") + '</span><div class="wb-muted">YOM ' + escHtml(String(m.yom || "-")) + (m.stockIn ? ' \u00B7 stock-in ' + escHtml(m.stockIn) : '') + ' \u00B7 not refurbished</div></div>' +
+    (v.perms.salesStatus ? '<button class="btn btn-outline wb-small" onclick="sbBookYard(' + escAttr(JSON.stringify(m.machineNumber)) + ')">Mark Booked</button>' : '') + '</div>').join("") : '<div class="wb-empty-line">None (machines show here once the Yard Manager marks them Stock IN)</div>';
   h += '<div class="task-count-text">Your team: ' + escHtml(v.team || teamOf(v.role) || "-") + '</div>';
   body.innerHTML = h;
 }
 
+function sbBookYard(mn) {
+  if (!confirm("Book " + mn + " straight from the yard (no refurb)?\nIt is treated like a booked machine: enter the customer's rework (24 h), the Workshop does it and the small delivery PDI.")) return;
+  wbQueueAction({ type: "BOOK_FROM_YARD", machine: mn });
+}
+function sbMoney(n) { return n == null ? "-" : "Rs " + Math.round(n).toLocaleString("en-IN"); }
 function sbOpenMachine(mn) {
   const v = sbLocalView();
   const x = v.machines.filter(m => m.machineNumber === mn)[0];
@@ -5678,6 +5741,14 @@ function sbOpenMachine(mn) {
   let h = '<h3>' + escHtml(mn) + ' <span class="wb-muted">' + escHtml(x.model) + '</span></h3><div class="wb-muted">' + escHtml(x.rcNo) + ' · ' + escHtml(x.salesStage) +
     (x.stage === "Rework" ? ' · 🔧 in rework (' + escHtml(x.bay) + ')' : '') +
     (x.salesStage === "Booked" && x.bookedAt ? ' · booked ' + Math.max(0, Math.floor((Date.now() - x.bookedAt) / 86400000)) + ' days ago' + (x.doReceived ? '' : ', no DO yet') : '') + '</div>';
+  if (v.seeCost && x.cost) {
+    const c = x.cost;
+    h += '<div class="card" style="margin-top:8px;padding:8px 10px"><b>\uD83D\uDCB0 Refurb cost</b>' +
+      (c.fixed != null ? '<div class="au-grid"><div><span>At RFS (fixed)</span><b>' + sbMoney(c.fixed) + '</b></div><div><span>After RFS</span><b class="' + (c.after > 0 ? 'wb-cant' : '') + '">' + sbMoney(c.after) + '</b></div><div><span>Total now</span><b>' + sbMoney(c.total) + '</b></div></div>' +
+        '<div class="wb-muted" style="font-size:12px">After booking ' + sbMoney(c.book) + ' \u00B7 after sale ' + sbMoney(c.sale) + (c.wsChange ? ' \u00B7 <span class="wb-cant">Work Shop cost changed ' + (c.wsChange > 0 ? '+' : '') + sbMoney(c.wsChange) + ' after RFS</span>' : '') +
+        (c.budget ? ' \u00B7 budget ' + sbMoney(c.budget) : '') + '<br>Fixed: ' + escHtml(c.source || "") + ' \u00B7 Zoho figures update hourly</div>'
+        : '<div class="wb-muted" style="font-size:12px">Work Shop ' + sbMoney(c.ws) + ' \u00B7 total ' + sbMoney(c.total) + ' \u00B7 the fixed cost is set when the Parts Head approves the PDI (older machines: within the hour)</div>') + '</div>';
+  }
   if (p.salesStatus) {
     if (x.salesStage === "RFS") h += '<button class="btn btn-primary" onclick="sbDo(\'BOOKED\')">Mark Booked</button>';
     if (x.salesStage === "Booked") h += '<button class="btn btn-outline" onclick="sbDo(\'BOOKING_CANCELLED\')">Booking cancelled → back to RFS</button>';
