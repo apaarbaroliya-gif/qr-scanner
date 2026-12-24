@@ -1624,7 +1624,7 @@ function renderHome() {
   grid.innerHTML = "";
   // modules taken out of the app (the server also refuses them)
   const REMOVED = ["Machine Dashboard", "Add Machine Details", "PDI Viewer", "Upload Invoices", "Invoice Status", "Zoho Sync",
-    "Machine Movement Overview", "Machine Movement", "Machine PDI", "Inventory"];
+    "Machine Movement Overview", "Machine Movement", "Machine PDI"];   // "Inventory" is back (Yard Stock, 23 Dec 2026)
   currentModules = currentModules.filter(m => REMOVED.indexOf(m) === -1);
   currentModules.forEach(mod => {
     const meta = MODULE_META[mod] || { icon: "&#128196;", desc: "" };
