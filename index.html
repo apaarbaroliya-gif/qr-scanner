@@ -5757,9 +5757,10 @@ function sbOpenMachine(mn) {
   if (p.doReceived && x.salesStage === "Booked" && !x.doReceived) h += '<button class="btn btn-outline" onclick="sbDo(\'DO_RECEIVED\')">✔ DO received</button>';
   // 22 Dec 2026: the customer's rework within 24 h of booking - or "No rework"
   if (x.salesStage === "Booked" && !x.custRework && x.bookedAt) {
-    const left = x.bookedAt + 24 * 3600000 - Date.now();
-    h += '<div class="' + (left < 0 ? 'wb-cant' : 'wb-need') + '" style="margin-top:10px">\u23F1 Enter the customer\'s rework below, or tap No rework - ' +
-      (left < 0 ? Math.round(-left / 360000) / 10 + ' h late' : Math.round(left / 360000) / 10 + ' h left (24 h TAT)') + '</div>';
+    // 25 Dec 2026: the 24 h start when the DO is received
+    const left = x.doReceived ? x.doReceived + 24 * 3600000 - Date.now() : null;
+    h += '<div class="' + (left !== null && left < 0 ? 'wb-cant' : 'wb-need') + '" style="margin-top:10px">\u23F1 Enter the customer\'s rework below, or tap No rework - ' +
+      (left === null ? '24 h from the DO' : left < 0 ? Math.round(-left / 360000) / 10 + ' h late (24 h from the DO)' : Math.round(left / 360000) / 10 + ' h left (24 h from the DO)') + '</div>';
     if (p.raiseRework && !x.rework.some(r => r.status !== "Cancelled" && r.status !== "Rejected")) h += '<button class="btn btn-outline" onclick="sbDo(\'NO_REWORK\')">\u2716 No rework - customer wants nothing fixed</button>';
   } else if (x.salesStage === "Booked" && x.custRework === "No rework") h += '<div class="wb-muted" style="margin-top:8px">\u2714 No rework (customer)</div>';
   if (x.salesStage === "Booked" && x.deliveryStatus === "Sent for delivery") h += '<div class="im-ok" style="margin-top:8px">\uD83D\uDE9A Sent for delivery by the Workshop</div>';
@@ -5770,7 +5771,7 @@ function sbOpenMachine(mn) {
       '<div class="wb-muted">Add the problems one at a time, each with one photo. Then send them together.</div>' +
       '<div id="sb-rw-list"></div>' +
       '<input type="text" id="sb-rw-text" maxlength="300" placeholder="Problem, e.g. Loader bucket corner plate broken" style="margin-top:8px">' +
-      '<button type="button" class="btn btn-outline wb-small" style="width:auto;margin-top:4px !important" onclick="pnMic(\'sb-rw-text\',this)">\uD83C\uDFA4 Speak (Hindi)</button>' +
+      '<button type="button" class="btn btn-outline wb-small" style="width:auto;margin-top:4px !important" onclick="pnMic(\'sb-rw-text\',this,true)">\uD83C\uDFA4 Speak (Hindi \u2192 English letters)</button>' +
       '<button class="btn btn-outline" onclick="sbRwAddPhoto()">\uD83D\uDCF7 Take photo + add problem</button>' +
       '<input type="file" id="sb-rw-cam" accept="image/*" capture="environment" style="display:none" onchange="sbRwPhotoChosen(this)">' +
       '<div id="sb-rw-submit"></div>';
@@ -8308,7 +8309,46 @@ async function openPartsNeeded(force) {
 async function pnLoadPend() { pnPend = (await bgPhotos("pn")).sort((a, b) => a.takenAt - b.takenAt); }
 // voice typing (Hindi) into a text box - Chrome on Android; else the phone keyboard's mic
 let pnRec = null;
-function pnMic(targetId, btn) {
+// Hindi (Devanagari) -> English letters, the way people write Hindi on WhatsApp ("steering unit ki seal")
+const HI_V = { "\u0905": "a", "\u0906": "aa", "\u0907": "i", "\u0908": "ee", "\u0909": "u", "\u090A": "oo", "\u090B": "ri", "\u090F": "e", "\u0910": "ai", "\u0913": "o", "\u0914": "au", "\u090D": "e", "\u0911": "o" };
+const HI_M = { "\u093E": "aa", "\u093F": "i", "\u0940": "ee", "\u0941": "u", "\u0942": "oo", "\u0943": "ri", "\u0947": "e", "\u0948": "ai", "\u094B": "o", "\u094C": "au", "\u0945": "e", "\u0949": "o" };
+const HI_C = { "\u0915": "k", "\u0916": "kh", "\u0917": "g", "\u0918": "gh", "\u0919": "n", "\u091A": "ch", "\u091B": "chh", "\u091C": "j", "\u091D": "jh", "\u091E": "n",
+  "\u091F": "t", "\u0920": "th", "\u0921": "d", "\u0922": "dh", "\u0923": "n", "\u0924": "t", "\u0925": "th", "\u0926": "d", "\u0927": "dh", "\u0928": "n",
+  "\u092A": "p", "\u092B": "ph", "\u092C": "b", "\u092D": "bh", "\u092E": "m", "\u092F": "y", "\u0930": "r", "\u0932": "l", "\u0935": "v", "\u0936": "sh", "\u0937": "sh", "\u0938": "s", "\u0939": "h",
+  "\u0958": "q", "\u0959": "kh", "\u095A": "g", "\u095B": "z", "\u095C": "d", "\u095D": "rh", "\u095E": "f", "\u095F": "y" };
+function hiToLatin(t) {
+  // units: consonant (+ vowel sign / inherent a / none) or a free vowel, then the usual Hindi "a" dropping
+  return String(t || "").split(/(\s+)/).map(w => {
+    if (!/[\u0900-\u097F]/.test(w)) return w;
+    const ch = [...w], u = [];
+    for (let i = 0; i < ch.length; i++) {
+      const c = ch[i];
+      if (c === "\u093C") continue;
+      if (HI_C[c] !== undefined) {
+        let base = HI_C[c];
+        if (ch[i + 1] === "\u093C") { base = { k: "q", kh: "kh", g: "g", j: "z", d: "d", dh: "rh", ph: "f" }[base] || base; i++; }
+        const n = ch[i + 1];
+        if (n === "\u094D") { u.push({ c: base, v: "" }); i++; }
+        else if (HI_M[n] !== undefined) { u.push({ c: base, v: HI_M[n] }); i++; }
+        else u.push({ c: base, v: "a", inh: true });
+        continue;
+      }
+      if (HI_V[c] !== undefined) { u.push({ c: "", v: HI_V[c] }); continue; }
+      if (c === "\u0902" || c === "\u0901") { const nx = ch[i + 1] && HI_C[ch[i + 1]]; u.push({ c: nx && /^[pbm]/.test(nx) ? "m" : "n", v: "", nasal: true }); continue; }
+      if (c === "\u0903") { u.push({ c: "h", v: "" }); continue; }
+      if (/[\u0966-\u096F]/.test(c)) { u.push({ c: String(c.charCodeAt(0) - 0x0966), v: "" }); continue; }
+      u.push({ c: c === "\u0964" ? "." : c, v: "" });
+    }
+    // drop the last inherent a, and a middle one between a vowel and a consonant with its own vowel (badalana -> badalna)
+    const cons = x => x && x.c && /^[a-z]/.test(x.c) && !x.nasal;
+    for (let i = u.length - 1; i >= 0; i--) if (u[i].inh && cons(u[i])) { if (i === u.length - 1 && i > 0) u[i].v = ""; break; }
+    for (let i = 1; i < u.length - 1; i++) {
+      if (u[i].inh && u[i].v && cons(u[i + 1]) && u[i + 1].v && !u[i + 1].inh && u[i - 1].v) u[i].v = "";
+    }
+    return u.map(x => x.c + x.v).join("").replace(/ee$/, "i").replace(/oo$/, "u").replace(/^yoo/, "yu").replace(/aa$/, "a").replace(/aa(?=[^aeiou])/g, "a").replace(/ph/g, "f");
+  }).join("");
+}
+function pnMic(targetId, btn, latin) {
   const SR = window.SpeechRecognition || window.webkitSpeechRecognition;
   const el = document.getElementById(targetId);
   if (!SR) { showToast("Use the \uD83C\uDFA4 on your phone keyboard to speak."); if (el) el.focus(); return; }
@@ -8317,7 +8357,7 @@ function pnMic(targetId, btn) {
   r.lang = "hi-IN"; r.interimResults = true; r.continuous = false;
   const base = el.value ? el.value.trim() + " " : "";
   const label = btn ? btn.textContent : "";
-  r.onresult = e => { let t = ""; for (let i = 0; i < e.results.length; i++) t += e.results[i][0].transcript; el.value = (base + t).slice(0, 300); };
+  r.onresult = e => { let t = ""; for (let i = 0; i < e.results.length; i++) t += e.results[i][0].transcript; el.value = (base + (latin ? hiToLatin(t) : t)).slice(0, 300); };
   r.onerror = e => { showToast(e.error === "not-allowed" ? "Allow the microphone for this app." : "Could not hear - try again."); };
   r.onend = () => { pnRec = null; if (btn) { btn.textContent = label; btn.classList.remove("af-on"); } };
   try { r.start(); pnRec = r; if (btn) { btn.textContent = "\u23F9 Listening... tap to stop"; btn.classList.add("af-on"); } }
