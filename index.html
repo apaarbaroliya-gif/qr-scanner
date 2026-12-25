@@ -1664,7 +1664,42 @@ function switchHomeTab(tab) {
 
 function notifCacheKey() { return "notifs_" + (currentUser || ""); }
 
+// 25 Dec 2026: an action in the Alerts tab is done at once - the alert disappears and the change is uploaded in the
+// background. If the server refuses it, the alert comes back with the reason.
+let nfLastId = null, nfLastItems = [], nfLastBuilt = 0;
+function nfHidden() { try { return JSON.parse(localStorage.getItem("nf_h_" + currentUser) || "{}"); } catch (e) { return {}; } }
+function nfSetHidden(h) {
+  const now = Date.now();
+  Object.keys(h).forEach(k => { if (h[k].done && now - h[k].done > 15 * 60000) delete h[k]; });
+  try { localStorage.setItem("nf_h_" + currentUser, JSON.stringify(h)); } catch (e) {}
+}
+function nfActive() { const l = document.getElementById("alerts-list"); return !!(nfLastId && l && l.offsetParent !== null && document.getElementById("screen-home").classList.contains("active")); }
+function nfDo(action, body, okMsg) {
+  const nid = nfLastId;
+  if (nid) { const h = nfHidden(); h[nid] = { at: Date.now() }; nfSetHidden(h); }
+  bgPush("nf", { nid: nid, action: action, body: body, label: okMsg });
+  renderNotifications(nfLastItems, nfLastBuilt);
+  showToast("\u2714 " + okMsg);
+  nfFlush();
+}
+function nfFlush() {
+  bgErrs.nf = bgErrs.nf || [];
+  return bgRun("nf", async a => {
+    const d = await bgCall(a.action, a.body);
+    if (!d) return "offline";
+    const res = d.results && d.results[0];
+    const err = !d.success ? (d.error || "not saved") : (res && !res.ok ? (res.error || "not saved") : "");
+    const h = nfHidden();
+    if (err) { delete h[a.nid]; nfSetHidden(h); showToast("Not saved - the alert is back: " + err); return "drop:" + err; }
+    if (h[a.nid]) h[a.nid].done = Date.now();
+    nfSetHidden(h);
+    return "ok";
+  }, async () => "ok", () => { bgErrs.nf = []; loadNotifications(true); });
+}
+window.addEventListener("online", () => { if (currentUser) nfFlush(); });
 function renderNotifications(items, builtAt) {
+  nfLastItems = items; nfLastBuilt = builtAt;
+  { const h = nfHidden(); items = items.filter(it => !h[it.id]); }
   const list = document.getElementById("alerts-list");
   const badge = document.getElementById("alerts-badge");
   const urgent = items.filter(it => it.level === "red" || it.level === "amber").length;
@@ -1679,6 +1714,7 @@ function renderNotifications(items, builtAt) {
   items.forEach(it => {
     const div = document.createElement("div");
     div.className = "notif-card " + (it.level || "info");
+    div.addEventListener("click", () => { nfLastId = it.id; }, true);
     if (it.action && it.action.kind === "approval") {
       // Admin approval: only Approve / Reject (value can be edited first)
       const id = it.action.id;
@@ -1728,20 +1764,6 @@ function renderNotifications(items, builtAt) {
       list.appendChild(div);
       return;
     }
-    if (it.action && it.action.kind === "rwApprove") {
-      // 22 Dec 2026: the Sales Head approves rework right here (no Sales Board)
-      const a = it.action, k = escAttr(a.id);
-      const ps = rwPs({ problems: a.problems, request: a.request });
-      div.innerHTML = '<h4>' + escHtml(it.title || "") + '</h4>' + (it.detail ? '<p>' + escHtml(String(it.detail).split(" \u00B7 ").slice(0, 2).join(" \u00B7 ")) + '</p>' : '') +
-        '<div class="wb-muted" style="font-size:12px;margin:4px 0">Tick the problems to send to the Workshop:</div>' +
-        ps.map((p, i) => '<label class="rw-appr"><input type="checkbox" class="rwap-' + k + '" value="' + i + '" checked> <span><b>' + (i + 1) + '.</b> ' + escHtml(p.text) +
-          (p.fileId ? ' <a href="#" onclick="event.preventDefault();rwShowPhoto(' + escAttr(JSON.stringify(p.fileId)) + ')">\uD83D\uDCF7 photo</a>' : '') + '</span></label>').join("") +
-        '<input type="text" id="rwap-note-' + k + '" maxlength="300" placeholder="Note (needed if nothing is sent)" style="margin-top:6px">' +
-        '<div class="sr-row ap-row"><div><button class="btn btn-success" onclick="rwApDecide(' + escAttr(JSON.stringify(a)) + ',true)">\u2714 Send ticked to Workshop</button></div>' +
-        '<div><button class="btn btn-danger" onclick="rwApDecide(' + escAttr(JSON.stringify(a)) + ',false)">\u2716 Don\'t send any</button></div></div>';
-      list.appendChild(div);
-      return;
-    }
     if (it.action && it.action.kind === "yard") {
       div.innerHTML = '<h4>' + escHtml(it.title || "") + '</h4>' + (it.detail ? '<p>' + escHtml(it.detail) + '</p>' : '') +
         '<button class="btn btn-success" onclick="yardConfirm(' + escAttr(JSON.stringify(it.action.machine)) + ')">\u2714 Done - ' + (it.action.move === "Coming In" ? 'brought in' : 'taken') + '</button>';
@@ -1780,6 +1802,7 @@ async function rwApDecide(a, send) {
   finally { hideBusyOverlay(); }
 }
 async function yardConfirm(mn) {
+  if (nfActive()) { nfDo("yardConfirm", { machine: mn }, "Saved."); return; }
   showBusyOverlay();
   try {
     const d = await callApi("yardConfirm", { machine: mn });
@@ -1802,14 +1825,7 @@ async function apDecide(id, ok) {
     if (r.trim().length < 3) { showToast("Write the reason (at least 3 letters)."); return; }
     body.reason = r.trim();
   }
-  showBusyOverlay();
-  try {
-    const d = await callApi("decideApproval", body);
-    if (!d.success) { showToast(d.error || "Could not save."); return; }
-    showToast(ok ? "\u2714 Approved." : "Rejected - the sender is told.");
-    loadNotifications(true);
-  } catch (e) { showToast("No connection - try again."); }
-  finally { hideBusyOverlay(); }
+  nfDo("decideApproval", body, ok ? "Approved." : "Rejected - the sender is told.");
 }
 
 async function openNotification(it) {
@@ -1818,6 +1834,10 @@ async function openNotification(it) {
   if (it.action && it.action.kind === "rwApprove") {
     if (!sbBoard) await openSalesBoard(true);
     sbRwReview(it.action.machine, it.action.id);
+  }
+  if (it.action && it.action.kind === "rwReview") {
+    if (!sbBoard) await openSalesBoard(true);
+    sbOpenMachine(it.action.machine);
   }
 }
 
@@ -3677,6 +3697,7 @@ async function ysAdd() {
   finally { hideBusyOverlay(); }
 }
 async function ysCall(action, body, ok) {
+  if (nfActive()) { nfDo(action, body, ok); return true; }
   showBusyOverlay();
   try {
     const d = await callApi(action, body);
@@ -3712,6 +3733,7 @@ async function ysDecide(mn, decision) {
   const msg = { remove: "Remove " + mn + " from the app? It comes back if the Yard Manager marks it Stock IN.", keep: "Keep " + mn + " and give the Yard Manager 3 more days?",
     merge: "Merge " + mn + " with its IJ Mega Park row? Its history moves to the sheet's machine number." }[decision];
   if (!confirm(msg)) return;
+  if (nfActive()) { nfDo("ysDecide", { machine: mn, decision: decision }, decision === "merge" ? "Merging in the background." : "Saved."); return; }
   showBusyOverlay();
   try {
     const d = await callApi("ysDecide", { machine: mn, decision: decision });
@@ -5656,6 +5678,8 @@ function sbLocalView() {
     pending[a.machine] = true;
     if (a.type === "BOOKED") { x.salesStage = "Booked"; x.bookedAt = now; x.doReceived = null; }
     if (a.type === "NO_REWORK") x.custRework = "No rework";
+    if (a.type === "REWORK_REVIEW") { x.custRework = "Entered"; (x.rework || []).forEach(r => { if (r.id === a.reworkId) { r.status = "Waiting approval"; r.budget = String(a.budget); } }); }
+    if (a.type === "REWORK_APPROVE") (x.rework || []).forEach(r => { if (r.id === a.reworkId) r.status = (a.keep || []).length ? "Open" : "Not approved"; });
     if (a.type === "REWORK_RAISE" && x.salesStage === "Booked") x.custRework = "Entered";
     if (a.type === "BOOKING_CANCELLED") { x.salesStage = "RFS"; x.bookedAt = null; x.doReceived = null; }
     if (a.type === "DO_RECEIVED") { x.doReceived = now; x.deliveryAt = a.deliveryAt || null; x.deliveryStatus = "Waiting Sales Head"; x.rework.forEach(r => { if (r.status === "Waiting for DO") r.status = "Open"; if (a.deliveryAt) r.dueAt = a.deliveryAt; }); }
@@ -5679,6 +5703,22 @@ function renderSalesBoard() {
   const body = document.getElementById("sb-body");
   if (!v) return;
   let h = "";
+  // 25 Dec 2026: rework waiting for approval on top (Sales Head), each problem shown like the Workshop Board
+  if (v.perms.approveRework) {
+    const wa = [];
+    v.machines.forEach(x => (x.rework || []).forEach(r => { if (r.status === "Waiting approval") wa.push({ x: x, r: r }); }));
+    wa.sort((a, b) => (a.r.raisedAt || 0) - (b.r.raisedAt || 0));
+    if (wa.length) {
+      h += '<div class="wb-section">\u23F3 Rework waiting your approval (' + wa.length + ') \u00B7 TAT 4 h</div>';
+      wa.forEach(o => {
+        const hrs = o.r.raisedAt ? Math.floor((Date.now() - o.r.raisedAt) / 3600000) : 0;
+        h += '<div class="card wb-rw ' + (hrs >= 4 ? 'late' : '') + '"><div><b>' + escHtml(o.x.machineNumber) + '</b> <span class="wb-muted">' + escHtml(o.x.rcNo || "") + ' \u00B7 ' + escHtml(o.x.model || "") + ' \u00B7 ' + escHtml(o.x.salesStage || "") + '</span></div>' +
+          '<div class="wb-rw-type">' + escHtml(o.r.type) + ' \u00B7 by ' + escHtml(who(o.r.raisedBy)) + ' \u00B7 ' + hrs + ' h ago' + (o.r.budget ? ' \u00B7 budget ' + sbMoney(Number(o.r.budget)) : '') + '</div>' +
+          rwProblemsHtml(o.r) +
+          '<button class="btn btn-primary wb-small" style="margin-top:8px !important" onclick="sbRwReview(' + escAttr(JSON.stringify(o.x.machineNumber)) + ',' + escAttr(JSON.stringify(o.r.id)) + ')">Review, edit &amp; approve</button></div>';
+      });
+    }
+  }
   const ready = v.readyRfs || [];
   if (ready.length) {
     h += '<div class="wb-section">\u2714 Completed in the workshop - mark RFS (' + ready.length + ') \u00B7 TAT ' + (v.rfsTat || 3) + ' h</div>';
@@ -5764,7 +5804,20 @@ function sbOpenMachine(mn) {
     if (p.raiseRework && !x.rework.some(r => r.status !== "Cancelled" && r.status !== "Rejected")) h += '<button class="btn btn-outline" onclick="sbDo(\'NO_REWORK\')">\u2716 No rework - customer wants nothing fixed</button>';
   } else if (x.salesStage === "Booked" && x.custRework === "No rework") h += '<div class="wb-muted" style="margin-top:8px">\u2714 No rework (customer)</div>';
   if (x.salesStage === "Booked" && x.deliveryStatus === "Sent for delivery") h += '<div class="im-ok" style="margin-top:8px">\uD83D\uDE9A Sent for delivery by the Workshop</div>';
-  if (p.raiseRework) {
+  const review = x.salesStage === "Booked" && x.custRework === "Review" ? (x.rework || []).filter(r => ["Waiting approval", "Open", "In Progress"].indexOf(r.status) !== -1)[0] : null;
+  if (review && (p.raiseRework || /sales manager|admin/i.test(v.role || ""))) {
+    // 25 Dec 2026: booked with rework pending from RFS - the Sales Manager corrects it, adds the customer's rework and the budget
+    wbSheetCtx.review = review.id;
+    h += '<div class="wb-section">\u270F Review the pending rework for the customer</div><div class="wb-muted">Correct the names, add what the customer wants (with a photo) and type the budget. It then goes to the Sales Head.</div>' +
+      rwPs(review).map((pp, i) => '<input type="text" class="sb-rv-t" maxlength="300" value="' + escAttr(pp.text) + '" style="margin-top:6px"' + (pp.doneAt ? ' disabled' : '') + '>' + (pp.doneAt ? '<div class="im-ok" style="font-size:12px">\u2705 done</div>' : '')).join("") +
+      '<div id="sb-rw-list"></div>' +
+      '<input type="text" id="sb-rw-text" maxlength="300" placeholder="Add: what else the customer wants" style="margin-top:8px">' +
+      '<button type="button" class="btn btn-outline wb-small" style="width:auto;margin-top:4px !important" onclick="pnMic(\'sb-rw-text\',this,true)">\uD83C\uDFA4 Speak (Hindi \u2192 English letters)</button>' +
+      '<button class="btn btn-outline" onclick="sbRwAddPhoto()">\uD83D\uDCF7 Take photo + add problem</button>' +
+      '<input type="file" id="sb-rw-cam" accept="image/*" capture="environment" style="display:none" onchange="sbRwPhotoChosen(this)">' +
+      '<label>Rework budget (Rs) *</label><input type="number" inputmode="numeric" id="sb-rw-budget" min="1" value="' + escAttr(review.budget || "") + '">' +
+      '<button class="btn btn-danger" onclick="sbRwSubmitReview()">Send for Sales Head approval</button><div id="sb-rw-submit"></div>';
+  } else if (p.raiseRework) {
     const rule = (v.reworkRules || {})[x.salesStage] || {};
     const when = x.salesStage === "Booked" ? (x.doReceived ? "done by the delivery time" : "the Workshop can start now; the delivery time (at DO) is the deadline") : "done within " + rule.days + " day(s)";
     h += '<label>Raise rework</label><div class="wb-muted">' + escHtml(rule.type || "") + ' · ' + when + '</div>' +
@@ -5774,10 +5827,13 @@ function sbOpenMachine(mn) {
       '<button type="button" class="btn btn-outline wb-small" style="width:auto;margin-top:4px !important" onclick="pnMic(\'sb-rw-text\',this,true)">\uD83C\uDFA4 Speak (Hindi \u2192 English letters)</button>' +
       '<button class="btn btn-outline" onclick="sbRwAddPhoto()">\uD83D\uDCF7 Take photo + add problem</button>' +
       '<input type="file" id="sb-rw-cam" accept="image/*" capture="environment" style="display:none" onchange="sbRwPhotoChosen(this)">' +
+      (x.salesStage === "Booked" ? '<label>Rework budget for this request (Rs) *</label><input type="number" inputmode="numeric" id="sb-rw-budget" min="1" value="' +
+        escAttr(((x.rework || []).filter(r => ["Waiting approval", "Open", "In Progress"].indexOf(r.status) !== -1)[0] || {}).budget || "") + '">' : '') +
       '<div id="sb-rw-submit"></div>';
   }
+  h += '<div id="sb-rw-pending"></div>';
   if (x.rework.length) {
-    h += '<div class="wb-section">Rework</div>' + x.rework.map(r => '<div class="wb-muted" style="margin-bottom:6px">• <b>' + escHtml(r.status === "Waiting approval" ? "Waiting Sales Team approval" : r.status) + '</b> · ' + escHtml(r.type) + ': ' +
+    h += '<div class="wb-section">Rework</div>' + x.rework.map(r => '<div class="wb-muted" style="margin-bottom:6px">• <b>' + escHtml(r.status === "Waiting approval" ? "Waiting Sales Team approval" : r.status) + '</b> · ' + escHtml(r.type) + (r.budget ? ' · budget ' + sbMoney(Number(r.budget)) : '') + ': ' +
       rwProblemsHtml(r) + (r.doneNote ? '<br>→ ' + escHtml(r.doneNote) : '') +
       (r.status === "Waiting approval" && p.approveRework ? '<button class="btn btn-primary" onclick="sbRwReview(' + escAttr(JSON.stringify(mn)) + ',' + escAttr(JSON.stringify(r.id)) + ')">Review &amp; approve</button>' : '') +
       '</div>').join("");
@@ -5786,7 +5842,7 @@ function sbOpenMachine(mn) {
   h += '<div class="alert" id="alert-wb-sheet"></div><button class="btn btn-outline" onclick="wbCloseSheet()">Close</button>';
   document.getElementById("wb-sheet-body").innerHTML = h;
   document.getElementById("wb-sheet").classList.add("show");
-  if (p.raiseRework) sbRwRender();
+  sbRwRender();
 }
 // HISTORY: every step of a machine with its exact date and time (newest first)
 async function mvHistory(mn) {
@@ -5863,6 +5919,7 @@ async function sbMegaDate(a, approve) {
     d = await pickDate(a.machine + ": " + what.toLowerCase() + " date" + (a.sheet ? " (IJ Mega Park: " + fmtDay(a.sheet) + ")" : "") + (a.app ? " (app: " + fmtDay(a.app) + ")" : ""), { max: 0, value: a.propose || a.app || a.sheet || "" });
     if (!d) return;
   } else if (!confirm(a.machine + ": " + what + " date " + fmtDay(d) + "?\nThe app follows this date and it is fixed in IJ Mega Park.")) return;
+  if (nfActive()) { nfDo("megaDate", { machine: a.machine, field: a.field, date: d }, "Saved - app and IJ Mega Park update in the background."); sbBoard = null; return; }
   showBusyOverlay();
   try {
     const r = await callApi("megaDate", { machine: a.machine, field: a.field, date: d });
@@ -5890,7 +5947,8 @@ async function rwDbOp(mode, fn) {
     tx.onerror = () => rej(tx.error);
   });
 }
-async function rwDrafts(mn) { try { return ((await rwDbOp("readonly", s => s.getAll())) || []).filter(d => d.machine === mn).sort((a, b) => a.at - b.at); } catch (e) { return []; } }
+async function rwAllDrafts() { try { return (await rwDbOp("readonly", s => s.getAll())) || []; } catch (e) { return []; } }
+async function rwDrafts(mn) { return (await rwAllDrafts()).filter(d => d.machine === mn && !d.batch).sort((a, b) => a.at - b.at); }
 
 async function sbRwRender() {
   const mn = wbSheetCtx && wbSheetCtx.machine;
@@ -5898,7 +5956,11 @@ async function sbRwRender() {
   const ds = await rwDrafts(mn);
   el.innerHTML = ds.map((d, i) => '<div class="rw-draft"><img src="data:image/jpeg;base64,' + d.base64 + '"><div style="flex:1"><b>' + (i + 1) + '.</b> ' + escHtml(d.text) +
     (d.fileId ? ' <span class="im-ok">\u2714 photo uploaded</span>' : '') + '</div><a href="#" onclick="sbRwRemove(\'' + d.clientId + '\');return false">\u2716</a></div>').join("");
-  document.getElementById("sb-rw-submit").innerHTML = ds.length ? '<button class="btn btn-danger" onclick="sbRwSubmit()">Send ' + ds.length + ' problem(s) to the Workshop</button>' : '';
+  const sub = document.getElementById("sb-rw-submit");
+  if (sub && !(wbSheetCtx && wbSheetCtx.review)) sub.innerHTML = ds.length ? '<button class="btn btn-danger" onclick="sbRwSubmit()">Send ' + ds.length + ' problem(s) to the Workshop</button>' : '';
+  const pend = (await rwAllDrafts()).filter(d => d.machine === mn && d.batch).length;
+  const pe = document.getElementById("sb-rw-pending");
+  if (pe) pe.innerHTML = pend ? '<div class="wb-need" style="margin-top:6px">\u23F3 ' + pend + ' problem photo(s) uploading in the background</div>' : '';
 }
 function sbRwAddPhoto() {
   const t = (document.getElementById("sb-rw-text").value || "").trim();
@@ -5925,26 +5987,54 @@ async function sbRwSubmit() {
   if (!ds.length) return;
   const v0 = sbLocalView(), x0 = v0 && v0.machines.filter(m => m.machineNumber === mn)[0];
   const openRw = x0 && (x0.rework || []).filter(r => ["Waiting approval", "Waiting for DO", "Open", "In Progress"].indexOf(r.status) !== -1)[0];
+  const bEl = document.getElementById("sb-rw-budget"), budget = bEl ? Number(bEl.value) : null;
+  if (x0 && x0.salesStage === "Booked" && !(budget > 0)) { showAlert(document.getElementById("alert-wb-sheet"), "error", "Type the rework budget (Rs) for this request."); if (bEl) bEl.focus(); return; }
   if (!confirm(openRw ? mn + " already has an open rework request (" + openRw.status + ").\nAdd these " + ds.length + " problem(s) to the SAME request? It goes for approval again."
     : "Send " + ds.length + " problem(s) for " + mn + " to the Workshop?")) return;
-  const al = document.getElementById("alert-wb-sheet");
-  showBusyOverlay();
-  try {
+  await rwQueueJob(mn, ds, { type: "REWORK_RAISE", machine: mn, budget: budget });
+  wbCloseSheet();
+  showToast("\u2714 Saved - the photos upload in the background, then it goes " + (x0 && x0.salesStage === "Booked" ? "for approval." : "to the Workshop."));
+}
+async function sbRwSubmitReview() {
+  const mn = wbSheetCtx.machine, id = wbSheetCtx.review;
+  const ds = await rwDrafts(mn);
+  const texts = [...document.querySelectorAll(".sb-rv-t")].map(e => e.value.trim());
+  if (texts.some(t => t.length < 3)) { showAlert(document.getElementById("alert-wb-sheet"), "error", "Every problem needs a name."); return; }
+  const budget = Number(document.getElementById("sb-rw-budget").value);
+  if (!(budget > 0)) { showAlert(document.getElementById("alert-wb-sheet"), "error", "Type the rework budget (Rs)."); document.getElementById("sb-rw-budget").focus(); return; }
+  if (!confirm("Send the rework of " + mn + " (" + texts.length + " + " + ds.length + " new problem(s), budget Rs " + budget.toLocaleString("en-IN") + ") for Sales Head approval?")) return;
+  await rwQueueJob(mn, ds, { type: "REWORK_REVIEW", machine: mn, reworkId: id, texts: texts, budget: budget });
+  wbCloseSheet();
+  showToast("\u2714 Saved - goes to the Sales Head" + (ds.length ? " once the photos are uploaded." : "."));
+}
+// photos upload one by one in the background; then the action goes into the normal (background) queue
+async function rwQueueJob(mn, ds, action) {
+  const cid = wbNewId();
+  await rwDbOp("readwrite", st => { ds.forEach(d => { d.batch = cid; st.put(d); }); return null; });
+  bgPush("rw", { cid: cid, machine: mn, action: action });
+  rwFlush();
+}
+function rwFlush() {
+  bgErrs.rw = bgErrs.rw || [];
+  return bgRun("rw", async job => {
+    const ds = (await rwAllDrafts()).filter(d => d.batch === job.cid).sort((a, b) => a.at - b.at);
     for (let i = 0; i < ds.length; i++) {
       const d = ds[i];
       if (d.fileId) continue;
-      const r = await callApi("uploadReworkPhoto", { machine: mn, n: i + 1, base64: d.base64, clientId: d.clientId });
-      if (!r.success) { showAlert(al, "error", "Photo " + (i + 1) + " not uploaded: " + (r.error || "")); return; }
+      const r = await bgCall("uploadReworkPhoto", { machine: job.machine, n: i + 1, base64: d.base64, clientId: d.clientId });
+      if (!r) return "offline";
+      if (!r.success) { await rwDbOp("readwrite", st => { ds.forEach(x => { delete x.batch; st.put(x); }); return null; }); showToast("Rework photo not uploaded: " + (r.error || "") + " - the problems are back in the list."); return "drop:" + (r.error || "photo"); }
       d.fileId = r.fileId; d.fileName = r.fileName;
-      await rwDbOp("readwrite", s => s.put(d));
+      await rwDbOp("readwrite", st => st.put(d));
     }
-    wbQueueAction({ type: "REWORK_RAISE", machine: mn, problems: ds.map(d => ({ text: d.text, fileId: d.fileId, fileName: d.fileName })) });
-    await rwDbOp("readwrite", s => { ds.forEach(d => s.delete(d.clientId)); return null; });
-    wbCloseSheet();
-    showToast(openRw ? "Added " + ds.length + " problem(s) to the open rework request." : "Sent " + ds.length + " problem(s) to the Workshop.");
-  } catch (e) { showAlert(al, "error", "No connection - the problems and photos are kept on this phone. Try again."); }
-  finally { hideBusyOverlay(); }
+    const act = Object.assign({}, job.action, { problems: ds.map(d => ({ text: d.text, fileId: d.fileId, fileName: d.fileName })) });
+    wbQueueAction(act);
+    await rwDbOp("readwrite", st => { ds.forEach(d => st.delete(d.clientId)); return null; });
+    return "ok";
+  }, async () => "ok", () => { if (document.getElementById("sb-rw-pending")) sbRwRender(); });
 }
+window.addEventListener("online", () => { if (currentUser) rwFlush(); });
+setInterval(() => { if (currentUser && bgQ("rw").length) rwFlush(); }, 60000);
 // Sales Head: tick the problems to send to the Workshop Manager
 function sbRwReview(mn, id) {
   const v = sbLocalView();
@@ -5959,11 +6049,14 @@ function sbRwReview(mn, id) {
   let h = '<h3>Approve rework: ' + escHtml(mn) + '</h3><div class="wb-muted">' + escHtml(x.model) + ' \u00B7 ' + escHtml(x.salesStage) + ' \u00B7 ' + escHtml(r.type) + ' \u00B7 by ' + escHtml(who(r.raisedBy)) +
     (r.raisedAt ? ' \u00B7 ' + new Date(r.raisedAt).toLocaleString() : '') + '</div>' +
     '<div class="wb-muted" style="margin:6px 0">Tick the problems to send to the Workshop. Unticked ones are not sent.</div>';
+  h += '<div class="wb-muted" style="font-size:12px">You can correct the names and the budget before approving.</div>';
   ps.forEach((p, i) => {
-    h += '<label class="rw-appr"><input type="checkbox" class="rw-appr-cb" value="' + i + '" checked onchange="sbRwApprCount()"> <span><b>' + (i + 1) + '.</b> ' + escHtml(p.text) +
-      (p.fileId ? ' <a href="#" onclick="event.preventDefault();rwShowPhoto(' + escAttr(JSON.stringify(p.fileId)) + ')">\uD83D\uDCF7 photo</a>' : '') + '</span></label>';
+    h += '<div class="rw-appr" style="display:flex;gap:6px;align-items:center"><input type="checkbox" class="rw-appr-cb" value="' + i + '" checked onchange="sbRwApprCount()" style="width:auto">' +
+      '<input type="text" class="rw-appr-t" maxlength="300" value="' + escAttr(p.text) + '" style="flex:1;margin:0">' +
+      (p.fileId ? '<a href="#" onclick="event.preventDefault();rwShowPhoto(' + escAttr(JSON.stringify(p.fileId)) + ')">\uD83D\uDCF7</a>' : '') + '</div>';
   });
-  h += '<input type="text" id="rw-appr-note" maxlength="300" placeholder="Note (needed if nothing is sent)" style="margin-top:8px">' +
+  h += (x.salesStage === "Booked" ? '<label>Rework budget (Rs) *</label><input type="number" inputmode="numeric" id="rw-appr-budget" min="1" value="' + escAttr(r.budget || "") + '">' : '') +
+    '<input type="text" id="rw-appr-note" maxlength="300" placeholder="Note (needed if nothing is sent)" style="margin-top:8px">' +
     '<div class="alert" id="alert-wb-sheet"></div>' +
     '<button class="btn btn-success" id="rw-appr-go" onclick="sbRwDecide(true)"></button>' +
     '<button class="btn btn-outline" onclick="sbRwDecide(false)">\u2716 Don\'t send any</button>' +
@@ -5984,8 +6077,12 @@ function sbRwDecide(send) {
   const al = document.getElementById("alert-wb-sheet");
   if (send && !keep.length) { showAlert(al, "error", "Tick at least one problem, or tap Don't send any."); return; }
   if (!send && note.length < 3) { showAlert(al, "error", "Write why nothing is sent."); document.getElementById("rw-appr-note").focus(); return; }
-  if (!confirm(send ? "Send " + keep.length + " of " + ctx.n + " problem(s) for " + ctx.machine + " to the Workshop?" : "Don't send any rework for " + ctx.machine + "?")) return;
-  wbQueueAction({ type: "REWORK_APPROVE", machine: ctx.machine, reworkId: ctx.reworkId, keep: keep, note: note });
+  const texts = [...document.querySelectorAll(".rw-appr-t")].map(e => e.value.trim());
+  if (send && texts.some((t, i) => keep.indexOf(i) !== -1 && t.length < 3)) { showAlert(al, "error", "Every ticked problem needs a name."); return; }
+  const bEl = document.getElementById("rw-appr-budget"), budget = bEl ? bEl.value.trim() : "";
+  if (send && bEl && !(Number(budget) > 0)) { showAlert(al, "error", "Type the rework budget (Rs)."); bEl.focus(); return; }
+  if (!confirm(send ? "Send " + keep.length + " of " + ctx.n + " problem(s) for " + ctx.machine + " to the Workshop" + (budget ? " (budget Rs " + Number(budget).toLocaleString("en-IN") + ")" : "") + "?" : "Don't send any rework for " + ctx.machine + "?")) return;
+  wbQueueAction({ type: "REWORK_APPROVE", machine: ctx.machine, reworkId: ctx.reworkId, keep: keep, note: note, texts: texts, budget: budget });
   wbCloseSheet();
   showToast(send ? "Sent " + keep.length + " problem(s) to the Workshop." : "Rework not approved - Sales will see your note.");
   setTimeout(() => loadNotifications(true), 4000);
@@ -8501,6 +8598,7 @@ async function pnReplyForm(id, question) {
     });
   }
   if (f.t.length < 2 && !b64) { showToast("Write the answer or add a photo."); return; }
+  if (nfActive()) { nfDo("pnReply", { id: id, text: f.t, base64: b64 }, "Sent to the Parts Coordinator."); return; }
   showBusyOverlay();
   try {
     const d = await callApi("pnReply", { id: id, text: f.t, base64: b64 });
@@ -9359,6 +9457,7 @@ async function ppChosen(inp) {
   finally { hideBusyOverlay(); }
 }
 async function ppSend(id) {
+  if (nfActive()) { nfDo("sendAskedPartPhotos", { id: id }, "Sent to the Parts Room."); return; }
   showBusyOverlay();
   try {
     const d = await callApi("sendAskedPartPhotos", { id: id });
