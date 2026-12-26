@@ -6318,6 +6318,22 @@ function renderInspectionList() {
   inspRenderUploadBtn();
 }
 
+// 26 Dec 2026: the submitted PDI as an A4 PDF job card (Admin decision + blank start / end dates); a copy is saved in Drive
+async function inspPdf(mn) {
+  showBusyOverlay();
+  try {
+    const r = await callApi("inspPdf", { machine: mn });
+    if (!r.success) { showToast(r.error || "Could not make the PDF."); return; }
+    const bin = atob(r.base64), arr = new Uint8Array(bin.length);
+    for (let i = 0; i < bin.length; i++) arr[i] = bin.charCodeAt(i);
+    const url = URL.createObjectURL(new Blob([arr], { type: "application/pdf" }));
+    const a = document.createElement("a"); a.href = url; a.download = r.fileName || ("PDI " + mn + ".pdf");
+    document.body.appendChild(a); a.click(); a.remove();
+    setTimeout(() => URL.revokeObjectURL(url), 60000);
+    showToast("\u2714 PDF downloaded" + (r.url ? " - a copy is in the machine's Drive folder" : "") + ".");
+  } catch (e) { showToast("No connection - try again."); }
+  finally { hideBusyOverlay(); }
+}
 async function inspRenderUploadBtn() {
   const n = inspQ().length + (await inspPhotosWaiting()).length;
   ["insp-up1", "insp-up2"].forEach(id => {
@@ -6498,6 +6514,7 @@ async function renderInspection() {
   let h = '<h3 style="margin:0">' + escHtml(inspMachine) + ' <span class="wb-muted">' + escHtml(m.model || "") + ' · ' + escHtml(m.bay || "") + '</span></h3>';
   if (L.submitted) h += '<div class="alert success" style="display:block">✔ SUBMITTED' + (L.st.inspection.submittedAt ? ' on ' + new Date(L.st.inspection.submittedAt).toLocaleString("en-IN", { day: "numeric", month: "short", hour: "2-digit", minute: "2-digit" }) : '') +
     '. The Admin decides each problem in Estimates.' + (inspPack.canAdd ? ' Found something new? Open its group and add it - until the machine is RFS.' : '') + '</div>';
+  if (L.submitted && inspPack.canPdf) h += '<button class="btn btn-outline" onclick="inspPdf(' + escAttr(JSON.stringify(inspMachine)) + ')">\uD83D\uDCC4 Download PDI (PDF job card)</button>';
   h += '<div class="wb-seg" style="margin-top:10px">' + ["2WD", "4WD"].map(d => '<button class="' + (L.drive === d ? "on" : "") + '"' + lock + ' onclick="inspSetType(\'drive\',\'' + d + '\')">' + d + '</button>').join("") + '</div>' +
     '<div class="wb-seg">' + ["Manual", "AT", "AMT"].map(t => '<button class="' + (L.trans === t ? "on" : "") + '"' + lock + ' onclick="inspSetType(\'transmission\',\'' + t + '\')">' + t + '</button>').join("") + '</div>';
   if (!L.drive || !L.trans) h += '<div class="wb-warn">Choose drive and transmission first - some check points depend on them.</div>';
