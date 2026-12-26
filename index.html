@@ -5085,6 +5085,7 @@ function renderWorkshopBoard() {
     (v.perms.bringIn ? '<button class="btn btn-outline wb-small" onclick="wbOpenRequest(\'' + escHtml(m.machineNumber) + '\',true)">Queue</button>' +
       '<button class="btn btn-outline wb-small" onclick="wbOpenBringIn(\'' + escHtml(m.machineNumber) + '\')">Bring in</button>' : '') + '</div>' +
     '</div>').join("") : '<div class="wb-empty-line">None</div>';
+  html += wbReworkHtml(v, [], true);   // 26 Dec 2026: optional rework at the bottom
   html += '<div class="task-count-text">Your team: ' + escHtml(v.team || teamOf(v.role) || "-") + (wbBoard.serverTime ? ' · board from ' + new Date(wbBoard.serverTime).toLocaleTimeString("en-IN", { hour: "2-digit", minute: "2-digit" }) : '') + '</div>';
   body.innerHTML = html;
 }
@@ -5094,14 +5095,17 @@ function wbParked(x) { return x.stage === "Under Refurb" && !x.bay && (x.yardMov
 function rwPs(r) { let ps = []; try { ps = JSON.parse(r.problems || "[]"); } catch (e) {} if (!ps.length && r.request) ps = [{ text: r.request }]; return ps; }
 function wbDue(ts) { return ts ? new Date(ts).toLocaleString("en-IN", { day: "2-digit", month: "short", hour: "2-digit", minute: "2-digit" }) : ""; }
 // rework requests (booked machines: before and after the DO), machines to bring in for the delivery PDI, parked machines
-function wbReworkHtml(v, parked) {
+// 26 Dec 2026: booked machines without the DO = optional rework (bottom of the board, no TAT)
+function wbRwOptional(r) { return r.salesStage === "Booked" && !r.doReceived && r.status !== "In Progress"; }
+function wbReworkHtml(v, parked, optional) {
   let html = "";
-  const rws = (v.rework || []).filter(r => r.status === "Open" || r.status === "In Progress").slice().sort((a, b) => (a.dueAt || 9e15) - (b.dueAt || 9e15));
+  const rws = (v.rework || []).filter(r => (r.status === "Open" || r.status === "In Progress") && (optional ? wbRwOptional(r) : !wbRwOptional(r))).slice().sort((a, b) => (a.dueAt || 9e15) - (b.dueAt || 9e15));
   const byM = {};
   rws.forEach(r => { (byM[r.machine] = byM[r.machine] || []).push(r); });
   const mns = Object.keys(byM);
   if (mns.length) {
-    html += '<div class="wb-section">\uD83D\uDD27 Rework requests (' + mns.length + ' machine(s))</div>';
+    html += optional ? '<div class="wb-section">\uD83D\uDD52 Optional rework - booked, DO not received (' + mns.length + ') <span class="wb-muted" style="font-weight:normal">no TAT \u00B7 bring in when convenient</span></div>'
+      : '<div class="wb-section">\uD83D\uDD27 Rework requests (' + mns.length + ' machine(s)) <span class="wb-muted" style="font-weight:normal">RFS + DO received \u00B7 with TAT</span></div>';
     mns.forEach(mn => {
       const list = byM[mn], r0 = list[0];
       const inside = v.machines.some(m => m.machineNumber === mn && m.stage === "Rework");
@@ -5109,10 +5113,10 @@ function wbReworkHtml(v, parked) {
       const late = due && Date.now() > due;
       const all = [].concat(...list.map(rwPs)), done = all.filter(p => p.doneAt).length;
       const booked = r0.salesStage === "Booked";
-      html += '<div class="card wb-rw ' + (late || r0.type === "Urgent after-sale" ? "late" : "") + '"><div><b>' + escHtml(mn) + '</b> <span class="wb-muted">' +
+      html += '<div class="card wb-rw ' + (!optional && (late || r0.type === "Urgent after-sale") ? "late" : "") + '"' + (optional ? ' style="opacity:.85"' : '') + '><div><b>' + escHtml(mn) + '</b> <span class="wb-muted">' +
         escHtml(r0.rcNo || "") + ' \u00B7 ' + escHtml(r0.model || "") + ' \u00B7 ' + escHtml(r0.salesStage || r0.stageWhenRaised) + '</span></div>' +
         '<div class="wb-rw-type">' + escHtml(r0.type) + ' \u00B7 ' + done + '/' + all.length + ' done' +
-        (due ? ' \u00B7 deliver by ' + wbDue(due) + (late ? " (late)" : "") : booked && !r0.doReceived ? ' \u00B7 DO not received - no deadline yet' : '') +
+        (optional ? ' \u00B7 optional \u00B7 no TAT' : due ? ' \u00B7 deliver by ' + wbDue(due) + (late ? " (late)" : "") : '') +
         (inside ? ' \u00B7 in the workshop' : ' \u00B7 in the yard') + '</div>' +
         '<div class="rw-probs">' + list.map(r => rwPs(r).map((p, i) => '<div>' + (p.doneAt ? '\u2705 ' : '\u2B1C ') + escHtml(p.text) +
           (p.fileId ? ' <a href="#" onclick="rwShowPhoto(\'' + escAttr(p.fileId) + '\');return false">\uD83D\uDCF7</a>' : '') + '</div>').join("")).join("") + '</div>' +
@@ -5122,6 +5126,7 @@ function wbReworkHtml(v, parked) {
         '</div>';
     });
   }
+  if (optional) return html;
   const dl = (v.delivery || []).filter(d => !byM[d.machineNumber]);
   if (dl.length) {
     html += '<div class="wb-section">\uD83D\uDE9A DO received - bring in for the delivery PDI (' + dl.length + ')</div>';
@@ -5678,10 +5683,13 @@ function sbLocalView() {
     pending[a.machine] = true;
     if (a.type === "BOOKED") { x.salesStage = "Booked"; x.bookedAt = now; x.doReceived = null; }
     if (a.type === "NO_REWORK") x.custRework = "No rework";
+    if (a.type === "REBOOK") x.bookings = sbBookings(x).concat([{ id: a.bookingId, at: new Date(a.date + "T12:00").getTime(), by: currentUser }]);
+    if (a.type === "BOOKING_CANCELLED" && a.bookingId && sbBookings(x).length > 1) { x.bookings = sbBookings(x).filter(b => b.id !== a.bookingId); x.bookedAt = x.bookings[0].at; x.cancelledBookings = (x.cancelledBookings || 0) + 1; }
+    else if (a.type === "BOOKING_CANCELLED") { x.salesStage = "RFS"; x.bookedAt = null; x.doReceived = null; x.bookings = []; x.cancelledBookings = (x.cancelledBookings || 0) + 1; (x.rework || []).forEach(r => { if (["Waiting approval", "Open", "In Progress", "Waiting for DO"].indexOf(r.status) !== -1) r.status = "Cancelled"; }); }
+    if (a.type === "DO_RECEIVED" && a.bookingId && sbBookings(x).length > 1) { (x.rework || []).forEach(r => { if (r.bookingId && r.bookingId !== a.bookingId && ["Waiting approval", "Open", "In Progress"].indexOf(r.status) !== -1) r.status = "Cancelled"; }); x.bookings = sbBookings(x).filter(b => b.id === a.bookingId); }
     if (a.type === "REWORK_REVIEW") { x.custRework = "Entered"; (x.rework || []).forEach(r => { if (r.id === a.reworkId) { r.status = "Waiting approval"; r.budget = String(a.budget); } }); }
     if (a.type === "REWORK_APPROVE") (x.rework || []).forEach(r => { if (r.id === a.reworkId) r.status = (a.keep || []).length ? "Open" : "Not approved"; });
     if (a.type === "REWORK_RAISE" && x.salesStage === "Booked") x.custRework = "Entered";
-    if (a.type === "BOOKING_CANCELLED") { x.salesStage = "RFS"; x.bookedAt = null; x.doReceived = null; }
     if (a.type === "DO_RECEIVED") { x.doReceived = now; x.deliveryAt = a.deliveryAt || null; x.deliveryStatus = "Waiting Sales Head"; x.rework.forEach(r => { if (r.status === "Waiting for DO") r.status = "Open"; if (a.deliveryAt) r.dueAt = a.deliveryAt; }); }
     if (a.type === "SOLD") { x.salesStage = "Sold"; x.soldAt = now; }
     if (a.type === "REWORK_RAISE") x.rework.push({ type: "(not uploaded)", request: a.text || (a.problems || []).map((p, i) => (i + 1) + ") " + p.text).join("; "),
@@ -5767,6 +5775,38 @@ function renderSalesBoard() {
   body.innerHTML = h;
 }
 
+// 26 Dec 2026: another customer books the machine: date + (optional) rework with its budget
+let sbRebookId = null;
+function sbRebook() {
+  const mn = wbSheetCtx.machine;
+  sbRebookId = "B" + Date.now().toString(36);
+  const today = new Date().toISOString().slice(0, 10);
+  wbSheetCtx = { machine: mn, rebook: sbRebookId };
+  document.getElementById("wb-sheet-body").innerHTML = '<h3>Re-booking ' + escHtml(mn) + '</h3><div class="wb-muted">Another customer books this machine. Both bookings show on the machine; the first DO received wins and the other is cancelled.</div>' +
+    '<div class="alert" id="alert-wb-sheet"></div><label>Booking date *</label><input type="date" id="sb-rb-date" max="' + today + '" value="' + today + '">' +
+    '<div class="wb-section">Rework for this customer (optional)</div><div id="sb-rw-list"></div>' +
+    '<input type="text" id="sb-rw-text" maxlength="300" placeholder="Problem the customer wants fixed" style="margin-top:8px">' +
+    '<button type="button" class="btn btn-outline wb-small" style="width:auto;margin-top:4px !important" onclick="pnMic(\'sb-rw-text\',this,true)">\uD83C\uDFA4 Speak (Hindi \u2192 English letters)</button>' +
+    '<button class="btn btn-outline" onclick="sbRwAddPhoto()">\uD83D\uDCF7 Take photo + add problem</button>' +
+    '<input type="file" id="sb-rw-cam" accept="image/*" capture="environment" style="display:none" onchange="sbRwPhotoChosen(this)">' +
+    '<label>Rework budget (Rs) - needed if you add rework</label><input type="number" inputmode="numeric" id="sb-rw-budget" min="1">' +
+    '<div id="sb-rw-submit"></div><div id="sb-rw-pending"></div>' +
+    '<button class="btn btn-primary" onclick="sbRebookSave()">Save re-booking</button><button class="btn btn-outline" onclick="wbCloseSheet()">Cancel</button>';
+  document.getElementById("wb-sheet").classList.add("show");
+  sbRwRender();
+}
+async function sbRebookSave() {
+  const mn = wbSheetCtx.machine, id = wbSheetCtx.rebook, al = document.getElementById("alert-wb-sheet");
+  const d = document.getElementById("sb-rb-date").value;
+  if (!d) { showAlert(al, "error", "Pick the booking date."); return; }
+  const ds = await rwDrafts(mn), budget = Number(document.getElementById("sb-rw-budget").value);
+  if (ds.length && !(budget > 0)) { showAlert(al, "error", "Type the rework budget for this customer's rework."); return; }
+  if (!confirm("Save the re-booking of " + mn + " on " + d + (ds.length ? " with " + ds.length + " rework problem(s)" : "") + "?")) return;
+  wbQueueAction({ type: "REBOOK", machine: mn, date: d, bookingId: id });
+  if (ds.length) await rwQueueJob(mn, ds, { type: "REWORK_RAISE", machine: mn, budget: budget, bookingId: id });
+  wbCloseSheet();
+  showToast("\u2714 Re-booking saved" + (ds.length ? " - the rework photos upload in the background." : "."));
+}
 function sbBookYard(mn) {
   if (!confirm("Book " + mn + " straight from the yard (no refurb)?\nIt is treated like a booked machine: enter the customer's rework (24 h), the Workshop does it and the small delivery PDI.")) return;
   wbQueueAction({ type: "BOOK_FROM_YARD", machine: mn });
@@ -5789,12 +5829,26 @@ function sbOpenMachine(mn) {
         (c.budget ? ' \u00B7 budget ' + sbMoney(c.budget) : '') + '<br>Fixed: ' + escHtml(c.source || "") + ' \u00B7 Zoho figures update hourly</div>'
         : '<div class="wb-muted" style="font-size:12px">Work Shop ' + sbMoney(c.ws) + ' \u00B7 total ' + sbMoney(c.total) + ' \u00B7 the fixed cost is set when the Parts Head approves the PDI (older machines: within the hour)</div>') + '</div>';
   }
+  // 26 Dec 2026: bookings (a machine can be booked twice - the first DO received wins); cancelled-booking history
+  const bks = sbBookings(x);
+  if (x.cancelledBookings) h += '<div class="wb-muted" style="margin-top:6px">\u2716 Cancelled bookings: <b>' + x.cancelledBookings + '</b> \u00B7 total days booked: <b>' + (x.cancelledBookedDays || 0) + '</b></div>';
+  if (x.salesStage === "Booked" && bks.length > 1 && !x.doReceived) {
+    h += '<div class="wb-section">\uD83D\uDCCB Bookings (' + bks.length + ') - the first DO received wins</div>';
+    bks.forEach((b, i) => {
+      const rw = (x.rework || []).filter(r => ["Waiting approval", "Open", "In Progress"].indexOf(r.status) !== -1 && (r.bookingId === b.id || (!r.bookingId && i === 0)));
+      h += '<div class="card" style="padding:8px 10px;margin-top:6px"><b>Booking ' + (i + 1) + '</b> \u00B7 ' + escHtml(new Date(b.at).toLocaleDateString("en-IN")) + (b.by ? ' \u00B7 ' + escHtml(who(b.by)) : '') +
+        '<div class="wb-muted" style="font-size:12px">' + (rw.length ? rw.map(r => escHtml(r.request) + (r.budget ? ' (' + sbMoney(Number(r.budget)) + ')' : '')).join(" | ") : 'no rework') + '</div>' +
+        '<div class="sr-row ap-row">' + (p.salesStatus ? '<div><button class="btn btn-outline wb-small" onclick="sbDo(\'BOOKING_CANCELLED\',' + escAttr(JSON.stringify(b.id)) + ')">Cancel this booking</button></div>' : '') +
+        (p.doReceived ? '<div><button class="btn btn-success wb-small" onclick="sbDo(\'DO_RECEIVED\',' + escAttr(JSON.stringify(b.id)) + ')">\u2714 DO received</button></div>' : '') + '</div></div>';
+    });
+  }
   if (p.salesStatus) {
     if (x.salesStage === "RFS") h += '<button class="btn btn-primary" onclick="sbDo(\'BOOKED\')">Mark Booked</button>';
-    if (x.salesStage === "Booked") h += '<button class="btn btn-outline" onclick="sbDo(\'BOOKING_CANCELLED\')">Booking cancelled → back to RFS</button>';
+    if (x.salesStage === "Booked" && bks.length < 2) h += '<button class="btn btn-outline" onclick="sbDo(\'BOOKING_CANCELLED\')">Booking cancelled → back to RFS (rework removed)</button>';
+    if (x.salesStage === "Booked" && !x.doReceived && bks.length < 3) h += '<button class="btn btn-outline" onclick="sbRebook()">+ Re-booking (another customer)</button>';
     if (x.salesStage === "RFS" || x.salesStage === "Booked") h += '<button class="btn btn-success" onclick="sbDo(\'SOLD\')">Mark Sold</button>';
   }
-  if (p.doReceived && x.salesStage === "Booked" && !x.doReceived) h += '<button class="btn btn-outline" onclick="sbDo(\'DO_RECEIVED\')">✔ DO received</button>';
+  if (p.doReceived && x.salesStage === "Booked" && !x.doReceived && bks.length < 2) h += '<button class="btn btn-outline" onclick="sbDo(\'DO_RECEIVED\')">✔ DO received</button>';
   // 22 Dec 2026: the customer's rework within 24 h of booking - or "No rework"
   if (x.salesStage === "Booked" && !x.custRework && x.bookedAt) {
     // 25 Dec 2026: the 24 h start when the DO is received
@@ -5819,7 +5873,7 @@ function sbOpenMachine(mn) {
       '<button class="btn btn-danger" onclick="sbRwSubmitReview()">Send for Sales Head approval</button><div id="sb-rw-submit"></div>';
   } else if (p.raiseRework) {
     const rule = (v.reworkRules || {})[x.salesStage] || {};
-    const when = x.salesStage === "Booked" ? (x.doReceived ? "done by the delivery time" : "the Workshop can start now; the delivery time (at DO) is the deadline") : "done within " + rule.days + " day(s)";
+    const when = x.salesStage === "Booked" ? (x.doReceived ? "done by the delivery time" : "optional for the Workshop until the DO (no TAT); after the DO the delivery time is the deadline") : "done within " + rule.days + " day(s)";
     h += '<label>Raise rework</label><div class="wb-muted">' + escHtml(rule.type || "") + ' · ' + when + '</div>' +
       '<div class="wb-muted">Add the problems one at a time, each with one photo. Then send them together.</div>' +
       '<div id="sb-rw-list"></div>' +
@@ -5827,6 +5881,7 @@ function sbOpenMachine(mn) {
       '<button type="button" class="btn btn-outline wb-small" style="width:auto;margin-top:4px !important" onclick="pnMic(\'sb-rw-text\',this,true)">\uD83C\uDFA4 Speak (Hindi \u2192 English letters)</button>' +
       '<button class="btn btn-outline" onclick="sbRwAddPhoto()">\uD83D\uDCF7 Take photo + add problem</button>' +
       '<input type="file" id="sb-rw-cam" accept="image/*" capture="environment" style="display:none" onchange="sbRwPhotoChosen(this)">' +
+      (sbBookings(x).length > 1 ? '<label>For which booking? *</label><select id="sb-rw-bk">' + sbBookings(x).map((b, i) => '<option value="' + escAttr(b.id) + '">Booking ' + (i + 1) + ' (' + escHtml(new Date(b.at).toLocaleDateString("en-IN")) + ')</option>').join("") + '</select>' : '') +
       (x.salesStage === "Booked" ? '<label>Rework budget for this request (Rs) *</label><input type="number" inputmode="numeric" id="sb-rw-budget" min="1" value="' +
         escAttr(((x.rework || []).filter(r => ["Waiting approval", "Open", "In Progress"].indexOf(r.status) !== -1)[0] || {}).budget || "") + '">' : '') +
       '<div id="sb-rw-submit"></div>';
@@ -5874,11 +5929,20 @@ function sbMarkRfs(mn) {
   wbQueueAction({ type: "RFS", machine: mn });
   if (sbBoard) { sbBoard.readyRfs = (sbBoard.readyRfs || []).filter(x => x.machineNumber !== mn); renderSalesBoard(); }
 }
-async function sbDo(type) {
-  const msg = { NO_REWORK: "The customer wants no rework? (closes the 24 h task)", BOOKED: "Mark as Booked?", BOOKING_CANCELLED: "Booking cancelled - put back to RFS?", SOLD: "Mark as Sold? It disappears from this list after 3 days.", DO_RECEIVED: "DO received?" }[type];
+function sbBookings(x) {
+  let b = (x.bookings || []).filter(q => q && q.id && q.at);
+  if (!b.length && x.salesStage === "Booked" && x.bookedAt) b = [{ id: "B1", at: x.bookedAt, by: "" }];
+  return b.sort((p, q) => p.at - q.at);
+}
+async function sbDo(type, bookingId) {
   const mn = wbSheetCtx.machine;
   const v = sbLocalView(), x = v && v.machines.filter(m => m.machineNumber === mn)[0];
+  const two = x && sbBookings(x).length > 1;
+  const msg = { NO_REWORK: "The customer wants no rework? (closes the 24 h task)", BOOKED: "Mark as Booked?",
+    BOOKING_CANCELLED: two ? "Cancel this booking? The other booking stays (its rework too)." : "Booking cancelled - put back to RFS?\nALL rework of this machine is removed.",
+    SOLD: "Mark as Sold? It disappears from this list after 3 days.", DO_RECEIVED: "DO received?" }[type];
   const act = { type: type, machine: mn };
+  if (bookingId) act.bookingId = bookingId;
   if (type === "SOLD" && x && x.salesStage === "RFS") {
     // sold straight from RFS (paid without a loan): ask the booking date - often today
     const d = await pickDate(mn + " was never booked. Booking date? (often the same day as the delivery)", { max: 0, value: new Date().toISOString().slice(0, 10) });
@@ -5888,7 +5952,7 @@ async function sbDo(type) {
     // 22 Dec 2026: expected delivery date & time = the workshop's deadline for the rework; Sales Head approves / changes it
     const rw = x ? x.rework.filter(r => ["Open", "In Progress", "Waiting for DO", "Not uploaded"].indexOf(r.status) !== -1) : [];
     const f = await askForm(mn + ": DO received", [{ id: "at", label: "Expected delivery date & time", type: "datetime" }], "Send to Sales Head",
-      rw.length ? "Rework to finish by then: " + rw.map(r => r.request).join(" | ") : "No rework on this machine.");
+      (two ? "The other booking is cancelled (with its rework). " : "") + (rw.length ? "Rework to finish by then: " + rw.map(r => r.request).join(" | ") : "No rework on this machine."));
     if (!f) return;
     act.deliveryAt = new Date(f.at).getTime();
   } else if (!confirm(mn + ": " + msg)) return;
@@ -5991,7 +6055,8 @@ async function sbRwSubmit() {
   if (x0 && x0.salesStage === "Booked" && !(budget > 0)) { showAlert(document.getElementById("alert-wb-sheet"), "error", "Type the rework budget (Rs) for this request."); if (bEl) bEl.focus(); return; }
   if (!confirm(openRw ? mn + " already has an open rework request (" + openRw.status + ").\nAdd these " + ds.length + " problem(s) to the SAME request? It goes for approval again."
     : "Send " + ds.length + " problem(s) for " + mn + " to the Workshop?")) return;
-  await rwQueueJob(mn, ds, { type: "REWORK_RAISE", machine: mn, budget: budget });
+  const bkEl = document.getElementById("sb-rw-bk");
+  await rwQueueJob(mn, ds, Object.assign({ type: "REWORK_RAISE", machine: mn, budget: budget }, bkEl ? { bookingId: bkEl.value } : {}));
   wbCloseSheet();
   showToast("\u2714 Saved - the photos upload in the background, then it goes " + (x0 && x0.salesStage === "Booked" ? "for approval." : "to the Workshop."));
 }
