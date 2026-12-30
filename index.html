@@ -6312,13 +6312,16 @@ function renderInspectionList() {
     const due = m.dueAt ? (m.daysLeft < 0 ? '<span class="wb-cant">' + (-m.daysLeft) + ' day(s) late</span>' : '<span class="wb-muted">due in ' + m.daysLeft + ' day(s)</span>') : '';
     const est = m.estimate === "Waiting approval" ? ' <span class="wb-muted">\u23F3 Admin decision</span>' : m.estimate === "Sent back" ? ' <span class="wb-cant">sent back</span>' : m.estimate === "Approved" ? ' <span class="wb-muted">\u2714 estimate approved</span>' : '';
     h += '<div class="wb-inv" style="cursor:pointer" onclick="openInspection(\'' + escHtml(m.machineNumber) + '\')"><div><b>' + escHtml(m.machineNumber) + '</b> <span class="wb-muted">' +
-      escHtml(m.model) + ' · ' + escHtml(m.bay || "-") + '</span><div>' + status + est + ' \u00B7 ' + due + (pend ? ' <span class="wb-muted">⏳ ' + pend + ' not uploaded</span>' : '') + '</div></div><div class="wb-muted">&rsaquo;</div></div>';
+      escHtml(m.model) + ' · ' + escHtml(m.bay || "-") + '</span><div>' + status + est + ' \u00B7 ' + due + (pend ? ' <span class="wb-muted">⏳ ' + pend + ' not uploaded</span>' : '') + '</div>' +
+      (i && i.status === "Submitted" && inspCanPdf() ? '<button class="btn btn-outline wb-small" style="width:auto;margin-top:6px !important" onclick="event.stopPropagation();inspPdf(' + escAttr(JSON.stringify(m.machineNumber)) + ')">\uD83D\uDCC4 PDF job card</button>' : '') +
+      '</div><div class="wb-muted">&rsaquo;</div></div>';
   });
   list.innerHTML = h || '<div class="notif-empty">No machine to inspect. New machines from the inventory show here.</div>';
   inspRenderUploadBtn();
 }
 
 // 26 Dec 2026: the submitted PDI as an A4 PDF job card (Admin decision + blank start / end dates); a copy is saved in Drive
+function inspCanPdf() { return !!(inspPack && (inspPack.canPdf || /^(admin|work shop manager)$/i.test(String(inspPack.role || "")))); }
 async function inspPdf(mn) {
   showBusyOverlay();
   try {
@@ -6514,7 +6517,7 @@ async function renderInspection() {
   let h = '<h3 style="margin:0">' + escHtml(inspMachine) + ' <span class="wb-muted">' + escHtml(m.model || "") + ' · ' + escHtml(m.bay || "") + '</span></h3>';
   if (L.submitted) h += '<div class="alert success" style="display:block">✔ SUBMITTED' + (L.st.inspection.submittedAt ? ' on ' + new Date(L.st.inspection.submittedAt).toLocaleString("en-IN", { day: "numeric", month: "short", hour: "2-digit", minute: "2-digit" }) : '') +
     '. The Admin decides each problem in Estimates.' + (inspPack.canAdd ? ' Found something new? Open its group and add it - until the machine is RFS.' : '') + '</div>';
-  if (L.submitted && inspPack.canPdf) h += '<button class="btn btn-outline" onclick="inspPdf(' + escAttr(JSON.stringify(inspMachine)) + ')">\uD83D\uDCC4 Download PDI (PDF job card)</button>';
+  if (L.submitted && inspCanPdf()) h += '<button class="btn btn-outline" onclick="inspPdf(' + escAttr(JSON.stringify(inspMachine)) + ')">\uD83D\uDCC4 Download PDI (PDF job card)</button>';
   h += '<div class="wb-seg" style="margin-top:10px">' + ["2WD", "4WD"].map(d => '<button class="' + (L.drive === d ? "on" : "") + '"' + lock + ' onclick="inspSetType(\'drive\',\'' + d + '\')">' + d + '</button>').join("") + '</div>' +
     '<div class="wb-seg">' + ["Manual", "AT", "AMT"].map(t => '<button class="' + (L.trans === t ? "on" : "") + '"' + lock + ' onclick="inspSetType(\'transmission\',\'' + t + '\')">' + t + '</button>').join("") + '</div>';
   if (!L.drive || !L.trans) h += '<div class="wb-warn">Choose drive and transmission first - some check points depend on them.</div>';
@@ -8585,7 +8588,7 @@ function pnItemsHtml() {
 }
 function pnCard(a) {
   const p = pnPack, emp = a.kind === "Workshop item", late = a.due && a.due < Date.now();
-  let h = '<div class="card sr-card' + (late || (a.status === "Open" && !emp && !a.info) ? ' pr-late' : '') + '"><div><b>' + escHtml(a.part) + '</b>' + (a.kind && a.kind !== "Zoho item" ? ' <span class="im-tag">' + escHtml(a.kind.toLowerCase()) + '</span>' : '') + '</div>' +
+  let h = '<div class="card sr-card' + (late || (a.status === "Open" && !emp && !a.info) ? ' pr-late' : '') + '"><div><b>' + escHtml(a.part) + '</b>' + (a.kind && a.kind !== "Zoho item" ? ' <span class="im-tag">' + escHtml(emp && a.itemType ? a.itemType.toLowerCase() : a.kind.toLowerCase()) + '</span>' : '') + '</div>' +
     (a.photo ? '<a href="#" onclick="event.preventDefault();pnShowPhoto(' + escAttr(JSON.stringify(a.photo)) + ')">\uD83D\uDCF7 photo</a> ' : '') + '<span class="wb-muted">by ' + escHtml(who(a.by || "")) + (a.at ? ' \u00B7 ' + auFmt(a.at) : '') + '</span>' +
     '<div>Need ' + a.qty + (emp ? '' : ' \u00B7 <span class="' + (a.stock < a.qty ? 'wb-cant' : 'im-ok') + '">in stock ' + a.stock + '</span>') +
     (a.status === "Ordered" ? ' \u00B7 \uD83D\uDE9A ordered' + (a.vendor ? ' from ' + escHtml(a.vendor) : '') + (a.expected ? ', expected ' + escHtml(fmtDay(a.expected)) : '') : '') + '</div>';
@@ -8613,10 +8616,16 @@ function pnAddHtml() {
     '<button class="btn btn-outline" onclick="pnTakePhoto()">\uD83D\uDCF7 ' + (n.base64 ? 'Take again' : 'Take photo of the part *') + '</button></div>' +
     '<label>What part? (speak or type) *</label><textarea id="pn-text" maxlength="300" placeholder="\u0909\u0926\u093E\u0939\u0930\u0923: \u092C\u0915\u0947\u091F \u0915\u093E \u092A\u093F\u0928 40 \u090F\u092E\u090F\u092E" oninput="pnNew.text=this.value">' + escHtml(n.text || "") + '</textarea>' +
     '<button class="btn btn-outline wb-small" style="width:auto;margin-top:4px !important" onclick="pnMic(\'pn-text\',this)">\uD83C\uDFA4 Speak (Hindi)</button>' +
+    '<label>Part or tool? *</label><div class="wb-seg" style="margin:4px 0">' + ["Part", "Tool"].map(t => '<button type="button" class="' + (n.itemType === t ? "on" : "") + '" onclick="pnSetType(\'' + t + '\')">' + (t === "Part" ? "\u2699 Part (for a machine)" : "\uD83D\uDD27 Tool") + '</button>').join("") + '</div>' +
     '<div class="cs-2"><div><label>Quantity *</label><input type="number" inputmode="decimal" min="1" id="pn-qty" value="' + escAttr(n.qty || "") + '" oninput="pnNew.qty=this.value"></div>' +
-    '<div><label>For machine</label><select id="pn-mn" onchange="pnNew.machine=this.value"><option value="">General (no machine)</option>' +
+    '<div><label>For machine' + (n.itemType === "Part" ? ' *' : '') + '</label><select id="pn-mn" onchange="pnNew.machine=this.value"><option value="">' + (n.itemType === "Part" ? '- pick the machine -' : 'General (no machine)') + '</option>' +
     (p.machines || []).map(m => '<option' + (m === n.machine ? ' selected' : '') + '>' + escHtml(m) + '</option>').join("") + '</select></div></div>' +
     '<button class="btn btn-primary" style="margin-top:10px" onclick="pnSaveNew()">Send to Parts Coordinator</button></div>';
+}
+function pnSetType(t) {
+  const x = document.getElementById("pn-text"), q = document.getElementById("pn-qty"), m = document.getElementById("pn-mn");
+  if (x) pnNew.text = x.value; if (q) pnNew.qty = q.value; if (m) pnNew.machine = m.value;
+  pnNew.itemType = t; renderPartsNeeded();
 }
 function pnTakePhoto() {
   let inp = document.getElementById("pn-cam");
@@ -8634,7 +8643,9 @@ async function pnSaveNew() {
   if (!n.base64) { showToast("Take a photo of the part first."); return; }
   if (n.text.length < 2) { showToast("Speak or type what part is needed."); return; }
   if (!(Number(n.qty) > 0)) { showToast("Type the quantity."); return; }
-  await bgAddPhoto({ mod: "pn", text: n.text, qty: Number(n.qty), machine: n.machine || "", base64: n.base64 });
+  if (!n.itemType) { showToast("Choose Part or Tool."); return; }
+  if (n.itemType === "Part" && !n.machine) { showToast("Pick the machine this part is for (to track the request)."); return; }
+  await bgAddPhoto({ mod: "pn", text: n.text, qty: Number(n.qty), machine: n.machine || "", itemType: n.itemType, base64: n.base64 });
   pnNew = null; pnTab = "items";
   await pnLoadPend(); renderPartsNeeded();
   showToast("\u2714 Saved - sending to the Parts Coordinator in the background.");
@@ -8643,7 +8654,7 @@ async function pnSaveNew() {
 function pnFlush() {
   bgErrs.pn = bgErrs.pn || [];
   return bgRun("pn", async () => "ok", async ph => {
-    const d = await bgCall("pnAdd", { machine: ph.machine, text: ph.text, qty: ph.qty, base64: ph.base64, clientId: ph.clientId });
+    const d = await bgCall("pnAdd", { machine: ph.machine, text: ph.text, qty: ph.qty, itemType: ph.itemType || "", base64: ph.base64, clientId: ph.clientId });
     if (!d) return "offline";
     if (!d.success) return "drop:" + ph.text + " - " + (d.error || "not saved");
     return "ok";
