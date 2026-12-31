@@ -4731,6 +4731,7 @@ async function syncSessionWithServer() {
   try {
     const data = await callApi("refreshSession", { username: currentUser });
     if (data.success) {
+      try { if (bgQ("rw").length) rwFlush(); } catch (e) { /* ignore */ }
       const modulesChanged = JSON.stringify(data.modules) !== JSON.stringify(currentModules);
       currentModules = data.modules || [];
       saveSession();
@@ -4805,7 +4806,7 @@ async function wbUpload(quiet) {
   const q = wbQueue();
   if (!q.length || wbUploading) return;
   wbUploading = true;
-  const alertEl = document.getElementById("alert-wboard");
+  const alertEl = document.getElementById(mvView === "sales" ? "alert-sboard" : "alert-wboard");   // 31 Dec 2026: Sales Board errors were shown on the hidden Workshop Board
   if (!quiet) showBusyOverlay();
   try {
     const data = await callApi("syncMovement", { actions: q, view: mvView });
@@ -4820,6 +4821,7 @@ async function wbUpload(quiet) {
         return "• " + wbActionLabel(a) + ": " + r.error;
       });
       showAlert(alertEl, "error", "Not saved (" + failed.length + "):\n" + lines.join("\n"));
+      failed.forEach(r => { const a = q.filter(x => x.clientId === r.clientId)[0] || {}; if (/^REWORK_/.test(a.type || "")) bgCall("phoneReport", { mod: "Rework", machine: a.machine, error: wbActionLabel(a) + ": " + r.error }); });
     } else {
       hideAlert(alertEl);
       showToast(q.length + " change(s) uploaded.");
@@ -5642,6 +5644,7 @@ function wbDoReworkDone() {
 // ============================================================
 async function openSalesBoard(force) {
   mvView = "sales";
+  if (bgQ("rw").length) rwFlush();
   const alertEl = document.getElementById("alert-sboard");
   if (!sbBoard) {
     const c = pcacheLoad("sboard_" + currentUser);
@@ -5711,6 +5714,16 @@ function renderSalesBoard() {
   const body = document.getElementById("sb-body");
   if (!v) return;
   let h = "";
+  // 31 Dec 2026: rework requests still on this phone (not yet on the server) - with the error if the server refused them
+  const rq = bgQ("rw");
+  if (rq.length) {
+    const bad = rq.filter(j => j.err);
+    h += '<div class="alert ' + (bad.length ? 'alert-error' : 'alert-info') + ' show" style="white-space:normal">' + (bad.length ? '\u26A0 ' : '\u23F3 ') + rq.length + ' rework request(s) not sent yet from this phone:' +
+      rq.map(j => '<div style="margin-top:4px"><b>' + escHtml(j.machine) + '</b> ' + escHtml((j.action && j.action.type === "REWORK_REVIEW") ? "(review)" : "") +
+        (j.err ? ' - <span class="wb-cant">' + escHtml(j.err) + '</span>' : ' - uploading' + (j.lastTry ? ' (last try ' + new Date(j.lastTry).toLocaleTimeString() + ')' : '')) +
+        ' <a href="#" onclick="event.preventDefault();rwDeleteJob(' + escAttr(JSON.stringify(j.cid)) + ')">delete</a></div>').join("") +
+      '<button class="btn btn-primary wb-small" style="width:auto;margin-top:6px !important" onclick="rwRetry()">\u21BB Send now</button></div>';
+  }
   // 25 Dec 2026: rework waiting for approval on top (Sales Head), each problem shown like the Workshop Board
   if (v.perms.approveRework) {
     const wa = [];
@@ -6087,16 +6100,39 @@ function rwFlush() {
       const d = ds[i];
       if (d.fileId) continue;
       const r = await bgCall("uploadReworkPhoto", { machine: job.machine, n: i + 1, base64: d.base64, clientId: d.clientId });
-      if (!r) return "offline";
-      if (!r.success) { await rwDbOp("readwrite", st => { ds.forEach(x => { delete x.batch; st.put(x); }); return null; }); showToast("Rework photo not uploaded: " + (r.error || "") + " - the problems are back in the list."); return "drop:" + (r.error || "photo"); }
+      if (!r) { rwJobNote(job.cid, ""); return "offline"; }
+      if (!r.success) { rwJobNote(job.cid, r.error || "photo not uploaded"); return "wait"; }   // 31 Dec 2026: kept on the phone, shown on the Sales Board
       d.fileId = r.fileId; d.fileName = r.fileName;
       await rwDbOp("readwrite", st => st.put(d));
     }
+    if (!ds.length) return "drop:" + job.machine + " - the rework photos are missing on this phone";
     const act = Object.assign({}, job.action, { problems: ds.map(d => ({ text: d.text, fileId: d.fileId, fileName: d.fileName })) });
-    wbQueueAction(act);
+    try { wbQueueAction(act); } catch (e) { /* the board could not redraw - the request is queued anyway */ if (navigator.onLine) wbUpload(true); }
     await rwDbOp("readwrite", st => { ds.forEach(d => st.delete(d.clientId)); return null; });
     return "ok";
-  }, async () => "ok", () => { if (document.getElementById("sb-rw-pending")) sbRwRender(); });
+  }, async () => "ok", () => {
+    if (document.getElementById("sb-rw-pending")) sbRwRender();
+    const sc = document.getElementById("screen-sboard");
+    if (sc && sc.classList.contains("active") && !document.getElementById("wb-sheet").classList.contains("show")) try { renderSalesBoard(); } catch (e) { /* ignore */ }
+  });
+}
+// a rework request that could not be sent: the error is kept with it, shown on the Sales Board and sent to the Admin once
+function rwJobNote(cid, err) {
+  const q = bgQ("rw"), j = q.filter(x => x.cid === cid)[0];
+  if (!j) return;
+  const was = j.err || "";
+  j.err = err; j.tries = (j.tries || 0) + 1; j.lastTry = Date.now();
+  bgSaveQ("rw", q);
+  if (err && err !== was) bgCall("phoneReport", { mod: "Rework", machine: j.machine, error: err, pending: q.length });
+  if (document.getElementById("screen-sboard") && document.getElementById("screen-sboard").classList.contains("active")) try { renderSalesBoard(); } catch (e) { /* ignore */ }
+}
+function rwRetry() { const q = bgQ("rw"); q.forEach(j => { j.err = ""; }); bgSaveQ("rw", q); rwFlush(); showToast("Trying again..."); }
+async function rwDeleteJob(cid) {
+  if (!confirm("Delete this rework request from the phone? It was NOT sent.")) return;
+  bgSaveQ("rw", bgQ("rw").filter(x => x.cid !== cid));
+  const ds = (await rwAllDrafts()).filter(d => d.batch === cid);
+  await rwDbOp("readwrite", st => { ds.forEach(d => st.delete(d.clientId)); return null; });
+  renderSalesBoard();
 }
 window.addEventListener("online", () => { if (currentUser) rwFlush(); });
 setInterval(() => { if (currentUser && bgQ("rw").length) rwFlush(); }, 60000);
@@ -8931,9 +8967,25 @@ async function bgRun(mod, fnAction, fnPhoto, after) {
     }
   } finally { bgBusy[mod] = false; if (after) after(); }
 }
+// 31 Dec 2026: background calls give up after 90 s (a hung request blocked the queue) and a non-JSON server reply
+// (Google error page) is returned as an error instead of looking like "no connection" for ever
 async function bgCall(action, body) {
-  try { const d = await callApi(action, body); return d; }
-  catch (e) { return null; }   // no connection
+  let res, txt;
+  const ctl = typeof AbortController !== "undefined" ? new AbortController() : null;
+  const tm = ctl ? setTimeout(() => ctl.abort(), 90000) : null;
+  try {
+    res = await fetch(API_URL, { method: "POST", headers: { "Content-Type": "text/plain" }, signal: ctl ? ctl.signal : undefined,
+      body: JSON.stringify(Object.assign({ action: action, token: sessionToken || "" }, body || {})) });
+    txt = await res.text();
+  } catch (e) { return null; }   // no connection / timed out
+  finally { if (tm) clearTimeout(tm); }
+  let d;
+  try { d = JSON.parse(txt); } catch (e) {
+    const m = String(txt || "").replace(/<[^>]+>/g, " ").replace(/\s+/g, " ").trim();
+    return { success: false, serverError: true, error: "Server error" + (res && res.status ? " " + res.status : "") + (m ? ": " + m.slice(0, 160) : "") };
+  }
+  checkAuthReply(d);
+  return d;
 }
 window.addEventListener("online", () => { if (currentUser) { csFlush(); ocFlush(); pnFlush(); } });
 setInterval(() => { if (currentUser && navigator.onLine !== false) { if (bgQ("cs").length) csFlush(); if (bgQ("oc").length) ocFlush(); bgPhotos("pn").then(a => { if (a.length) pnFlush(); }); } }, 60000);
