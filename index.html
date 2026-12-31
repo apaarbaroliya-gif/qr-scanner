@@ -1831,6 +1831,15 @@ async function apDecide(id, ok) {
 async function openNotification(it) {
   if (currentModules.indexOf(it.module) === -1) { showToast("You don't have access to " + it.module + "."); return; }
   await openModule(it.module);
+  if (it.action && it.action.kind === "rwBudget") {
+    // 31 Dec 2026: the Sales Manager types the budget of a booked machine's rework request from the alert
+    const f = await askForm(it.title, [{ id: "b", label: "Rework budget (Rs)", type: "text" }], "Save budget", it.detail || "");
+    if (!f) return;
+    const b = Math.round(Number(String(f.b || "").replace(/[,\s]/g, "")));
+    if (!(b > 0)) { showToast("Type the budget in rupees."); return; }
+    nfDo("syncMovement", { view: "sales", actions: [{ clientId: wbNewId(), phoneTime: Date.now(), type: "REWORK_BUDGET", machine: it.action.machine, reworkId: it.action.id, budget: b }] }, "Budget Rs " + b.toLocaleString("en-IN") + " saved for " + it.action.machine);
+    return;
+  }
   if (it.action && it.action.kind === "rwApprove") {
     if (!sbBoard) await openSalesBoard(true);
     sbRwReview(it.action.machine, it.action.id);
@@ -5802,7 +5811,6 @@ function sbRebook() {
     '<button type="button" class="btn btn-outline wb-small" style="width:auto;margin-top:4px !important" onclick="pnMic(\'sb-rw-text\',this,true)">\uD83C\uDFA4 Speak (Hindi \u2192 English letters)</button>' +
     '<button class="btn btn-outline" onclick="sbRwAddPhoto()">\uD83D\uDCF7 Take photo + add problem</button>' +
     '<input type="file" id="sb-rw-cam" accept="image/*" capture="environment" style="display:none" onchange="sbRwPhotoChosen(this)">' +
-    '<label>Rework budget (Rs) - needed if you add rework</label><input type="number" inputmode="numeric" id="sb-rw-budget" min="1">' +
     '<div id="sb-rw-submit"></div><div id="sb-rw-pending"></div>' +
     '<button class="btn btn-primary" onclick="sbRebookSave()">Save re-booking</button><button class="btn btn-outline" onclick="wbCloseSheet()">Cancel</button>';
   document.getElementById("wb-sheet").classList.add("show");
@@ -5812,11 +5820,10 @@ async function sbRebookSave() {
   const mn = wbSheetCtx.machine, id = wbSheetCtx.rebook, al = document.getElementById("alert-wb-sheet");
   const d = document.getElementById("sb-rb-date").value;
   if (!d) { showAlert(al, "error", "Pick the booking date."); return; }
-  const ds = await rwDrafts(mn), budget = Number(document.getElementById("sb-rw-budget").value);
-  if (ds.length && !(budget > 0)) { showAlert(al, "error", "Type the rework budget for this customer's rework."); return; }
+  const ds = await rwDrafts(mn);
   if (!confirm("Save the re-booking of " + mn + " on " + d + (ds.length ? " with " + ds.length + " rework problem(s)" : "") + "?")) return;
   wbQueueAction({ type: "REBOOK", machine: mn, date: d, bookingId: id });
-  if (ds.length) await rwQueueJob(mn, ds, { type: "REWORK_RAISE", machine: mn, budget: budget, bookingId: id });
+  if (ds.length) await rwQueueJob(mn, ds, { type: "REWORK_RAISE", machine: mn, bookingId: id });
   wbCloseSheet();
   showToast("\u2714 Re-booking saved" + (ds.length ? " - the rework photos upload in the background." : "."));
 }
@@ -5882,7 +5889,7 @@ function sbOpenMachine(mn) {
       '<button type="button" class="btn btn-outline wb-small" style="width:auto;margin-top:4px !important" onclick="pnMic(\'sb-rw-text\',this,true)">\uD83C\uDFA4 Speak (Hindi \u2192 English letters)</button>' +
       '<button class="btn btn-outline" onclick="sbRwAddPhoto()">\uD83D\uDCF7 Take photo + add problem</button>' +
       '<input type="file" id="sb-rw-cam" accept="image/*" capture="environment" style="display:none" onchange="sbRwPhotoChosen(this)">' +
-      '<label>Rework budget (Rs) *</label><input type="number" inputmode="numeric" id="sb-rw-budget" min="1" value="' + escAttr(review.budget || "") + '">' +
+      (/sales manager|admin/i.test(v.role || "") ? '<label>Rework budget (Rs) - for the Sales Head</label><input type="number" inputmode="numeric" id="sb-rw-budget" min="1" value="' + escAttr(review.budget || "") + '">' : '') +
       '<button class="btn btn-danger" onclick="sbRwSubmitReview()">Send for Sales Head approval</button><div id="sb-rw-submit"></div>';
   } else if (p.raiseRework) {
     const rule = (v.reworkRules || {})[x.salesStage] || {};
@@ -5895,8 +5902,7 @@ function sbOpenMachine(mn) {
       '<button class="btn btn-outline" onclick="sbRwAddPhoto()">\uD83D\uDCF7 Take photo + add problem</button>' +
       '<input type="file" id="sb-rw-cam" accept="image/*" capture="environment" style="display:none" onchange="sbRwPhotoChosen(this)">' +
       (sbBookings(x).length > 1 ? '<label>For which booking? *</label><select id="sb-rw-bk">' + sbBookings(x).map((b, i) => '<option value="' + escAttr(b.id) + '">Booking ' + (i + 1) + ' (' + escHtml(new Date(b.at).toLocaleDateString("en-IN")) + ')</option>').join("") + '</select>' : '') +
-      (x.salesStage === "Booked" ? '<label>Rework budget for this request (Rs) *</label><input type="number" inputmode="numeric" id="sb-rw-budget" min="1" value="' +
-        escAttr(((x.rework || []).filter(r => ["Waiting approval", "Open", "In Progress"].indexOf(r.status) !== -1)[0] || {}).budget || "") + '">' : '') +
+      (x.salesStage === "Booked" ? '<div class="wb-muted" style="margin-top:6px">The Sales Manager types the budget; the Sales Head approves.</div>' : '') +
       '<div id="sb-rw-submit"></div>';
   }
   h += '<div id="sb-rw-pending"></div>';
@@ -6065,11 +6071,10 @@ async function sbRwSubmit() {
   const v0 = sbLocalView(), x0 = v0 && v0.machines.filter(m => m.machineNumber === mn)[0];
   const openRw = x0 && (x0.rework || []).filter(r => ["Waiting approval", "Waiting for DO", "Open", "In Progress"].indexOf(r.status) !== -1)[0];
   const bEl = document.getElementById("sb-rw-budget"), budget = bEl ? Number(bEl.value) : null;
-  if (x0 && x0.salesStage === "Booked" && !(budget > 0)) { showAlert(document.getElementById("alert-wb-sheet"), "error", "Type the rework budget (Rs) for this request."); if (bEl) bEl.focus(); return; }
   if (!confirm(openRw ? mn + " already has an open rework request (" + openRw.status + ").\nAdd these " + ds.length + " problem(s) to the SAME request? It goes for approval again."
     : "Send " + ds.length + " problem(s) for " + mn + " to the Workshop?")) return;
   const bkEl = document.getElementById("sb-rw-bk");
-  await rwQueueJob(mn, ds, Object.assign({ type: "REWORK_RAISE", machine: mn, budget: budget }, bkEl ? { bookingId: bkEl.value } : {}));
+  await rwQueueJob(mn, ds, Object.assign({ type: "REWORK_RAISE", machine: mn }, budget > 0 ? { budget: budget } : {}, bkEl ? { bookingId: bkEl.value } : {}));
   wbCloseSheet();
   showToast("\u2714 Saved - the photos upload in the background, then it goes " + (x0 && x0.salesStage === "Booked" ? "for approval." : "to the Workshop."));
 }
@@ -6078,9 +6083,8 @@ async function sbRwSubmitReview() {
   const ds = await rwDrafts(mn);
   const texts = [...document.querySelectorAll(".sb-rv-t")].map(e => e.value.trim());
   if (texts.some(t => t.length < 3)) { showAlert(document.getElementById("alert-wb-sheet"), "error", "Every problem needs a name."); return; }
-  const budget = Number(document.getElementById("sb-rw-budget").value);
-  if (!(budget > 0)) { showAlert(document.getElementById("alert-wb-sheet"), "error", "Type the rework budget (Rs)."); document.getElementById("sb-rw-budget").focus(); return; }
-  if (!confirm("Send the rework of " + mn + " (" + texts.length + " + " + ds.length + " new problem(s), budget Rs " + budget.toLocaleString("en-IN") + ") for Sales Head approval?")) return;
+  const bEl = document.getElementById("sb-rw-budget"), budget = bEl ? Number(bEl.value) : 0;   // 31 Dec 2026: optional
+  if (!confirm("Send the rework of " + mn + " (" + texts.length + " + " + ds.length + " new problem(s)" + (budget > 0 ? ", budget Rs " + budget.toLocaleString("en-IN") : "") + ") for Sales Head approval?")) return;
   await rwQueueJob(mn, ds, { type: "REWORK_REVIEW", machine: mn, reworkId: id, texts: texts, budget: budget });
   wbCloseSheet();
   showToast("\u2714 Saved - goes to the Sales Head" + (ds.length ? " once the photos are uploaded." : "."));
@@ -6156,7 +6160,8 @@ function sbRwReview(mn, id) {
       '<input type="text" class="rw-appr-t" maxlength="300" value="' + escAttr(p.text) + '" style="flex:1;margin:0">' +
       (p.fileId ? '<a href="#" onclick="event.preventDefault();rwShowPhoto(' + escAttr(JSON.stringify(p.fileId)) + ')">\uD83D\uDCF7</a>' : '') + '</div>';
   });
-  h += (x.salesStage === "Booked" ? '<label>Rework budget (Rs) *</label><input type="number" inputmode="numeric" id="rw-appr-budget" min="1" value="' + escAttr(r.budget || "") + '">' : '') +
+  h += (x.salesStage === "Booked" ? '<label>Rework budget (Rs) *</label>' + (r.budget ? '<div class="wb-muted" style="font-size:12px">Typed by ' + escHtml(who(r.budgetBy || "")) + ': Rs ' + Number(r.budget).toLocaleString("en-IN") + ' - change it if needed</div>' : '<div class="wb-muted" style="font-size:12px">The Sales Manager has not typed a budget yet - type it here</div>') +
+    '<input type="number" inputmode="numeric" id="rw-appr-budget" min="1" value="' + escAttr(r.budget || "") + '">' : '') +
     '<input type="text" id="rw-appr-note" maxlength="300" placeholder="Note (needed if nothing is sent)" style="margin-top:8px">' +
     '<div class="alert" id="alert-wb-sheet"></div>' +
     '<button class="btn btn-success" id="rw-appr-go" onclick="sbRwDecide(true)"></button>' +
