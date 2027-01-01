@@ -5637,7 +5637,7 @@ async function wbRwDoneChosen(inp) {
   showBusyOverlay();
   try {
     const base64 = await inspCompress(f);
-    const r = await callApi("uploadReworkPhoto", { kind: "done", machine: wbRwDone.mn, n: t.i + 1, base64: base64, clientId: wbNewId() });
+    const r = await callApi("uploadReworkPhoto", { kind: "done", machine: wbRwDone.mn, n: t.i + 1, base64: base64, clientId: wbNewId(), reworkId: t.rw, i: t.i });
     if (!r.success) { showAlert(al, "error", r.error || "Photo not saved."); return; }
     wbRwDone.ph[t.rw + "|" + t.i] = { rw: t.rw, i: t.i, fileId: r.fileId, fileName: r.fileName };
     const row = document.getElementById("rwd-" + t.rw + "|" + t.i);
@@ -5664,9 +5664,11 @@ async function wbRwItemChosen(inp) {
   showBusyOverlay();
   try {
     const base64 = await inspCompress(f);
-    const r = await callApi("uploadReworkPhoto", { kind: "done", machine: t.mn, n: t.i + 1, base64: base64, clientId: wbNewId() });
+    const r = await callApi("uploadReworkPhoto", { kind: "done", machine: t.mn, n: t.i + 1, base64: base64, clientId: wbNewId(), reworkId: t.rw, i: t.i });
     if (!r.success) { if (al) showAlert(al, "error", r.error || "Photo not saved."); return; }
-    wbQueueAction({ type: "REWORK_ITEM_DONE", machine: t.mn, reworkId: t.rw, i: t.i, fileId: r.fileId, fileName: r.fileName });
+    // 1 Jan 2027: the server saves the problem as done together with the photo; the queued action is only a back-up
+    if (!r.recorded) wbQueueAction({ type: "REWORK_ITEM_DONE", machine: t.mn, reworkId: t.rw, i: t.i, fileId: r.fileId, fileName: r.fileName });
+    else { try { (wbBoard.rework || []).forEach(q => { if (q.id === t.rw) { const ps = JSON.parse(q.problems || "[]"); if (ps[t.i]) { ps[t.i].doneAt = Date.now(); ps[t.i].doneBy = currentUser; ps[t.i].doneFileId = r.fileId; q.problems = JSON.stringify(ps); } } }); } catch (e) { /* board reloads */ } }
     showToast("\u2714 Marked done.");
     wbOpenMachine(t.mn);
   } catch (e) { if (al) showAlert(al, "error", "No connection - photo not saved. Try again."); }
