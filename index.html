@@ -386,6 +386,11 @@
   .wb-cant { font-size: 12px; color: #ff7b72; margin-top: 3px; font-weight:700; }
   .wb-need { font-size: 12px; color: #79c0ff; margin-top: 3px; font-weight:700; }
   .wb-rw-tag { display:inline-block; font-size: 11px; font-weight:700; color: var(--warning); margin-top: 3px; }
+.rp-t { border-collapse: collapse; width: 100%; font-size: 14px; }
+.rp-t th, .rp-t td { border: 1px solid rgba(127,127,127,.45); padding: 6px 8px; text-align: center; }
+.rp-t td:first-child { text-align: left; min-width: 120px; }
+.rp-t th { background: rgba(127,127,127,.18); font-size: 13px; }
+.rp-t tr.rp-sub td { background: rgba(127,127,127,.10); font-weight: bold; }
 </style>
 </head>
 <body>
@@ -942,6 +947,16 @@
     <div id="cs-body"></div>
   </div>
 
+  <div class="screen" id="screen-rp">
+    <div class="topbar" style="margin-right:48px">
+      <button class="btn-outline" onclick="goHome()">&larr; Back</button>
+      <span class="page-title" style="flex:1">Report</span>
+      <button class="btn-outline" onclick="openReport(true)">&#8635;</button>
+    </div>
+    <div class="alert" id="alert-rp" style="white-space:pre-line"></div>
+    <div id="rp-body"></div>
+  </div>
+
   <div class="screen" id="screen-oc">
     <div class="topbar" style="margin-right:48px">
       <button class="btn-outline" onclick="goHome()">&larr; Back</button>
@@ -1153,6 +1168,7 @@ const MODULE_META = {
   "Machine Dashboard": { icon: "&#128269;", desc: "Search a machine and view its status" },
   "Machine Movement Overview": { icon: "&#128200;", desc: "Monthly machine flow overview" },
   "Inventory": { icon: "&#128230;", desc: "Yard stock: mark machines Stock IN, add machines not in the system" },
+  "Report": { icon: "&#128202;", desc: "Stock IN, RFS, Sold and Booked - this month and the last 3" },
   "Employee Incentive": { icon: "&#128176;", desc: "Log daily half-day/full-day incentives" },
   "Upload Invoices": { icon: "&#128206;", desc: "Attach invoice PDFs to Purchase Bills" },
   "Invoice Status": { icon: "&#129534;", desc: "View bills and update their payment status" },
@@ -1903,6 +1919,10 @@ async function openModule(mod) {
     hideAlert(document.getElementById("alert-au"));
     showScreen("screen-au");
     await openAudit(false);
+  } else if (mod === "Report") {
+    hideAlert(document.getElementById("alert-rp"));
+    showScreen("screen-rp");
+    await openReport(false);
   } else if (mod === "Inventory") {
     showScreen("screen-inventory");
     await loadInventoryMachines();
@@ -6363,6 +6383,44 @@ function renderInspectionList() {
 
 // 26 Dec 2026: the submitted PDI as an A4 PDF job card (Admin decision + blank start / end dates); a copy is saved in Drive
 function inspCanPdf() { return !!(inspPack && (inspPack.canPdf || /^(admin|work shop manager)$/i.test(String(inspPack.role || "")))); }
+// ===== REPORT (1 Jan 2027): purchase / workshop / sale in one table =====
+let rpData = null;
+async function openReport(force) {
+  const body = document.getElementById("rp-body");
+  if (!rpData) rpData = pcacheLoad("rp");
+  if (rpData && !force) renderReport();
+  else body.innerHTML = '<div class="wb-muted">Loading...</div>';
+  try {
+    const d = await callApi("getReport", {});
+    if (!d.success) { showAlert(document.getElementById("alert-rp"), "error", d.error || "Could not load."); return; }
+    rpData = d; pcacheSave("rp", d); renderReport();
+  } catch (e) { if (!rpData) showAlert(document.getElementById("alert-rp"), "error", "No connection - try again."); }
+}
+function renderReport() {
+  const d = rpData, body = document.getElementById("rp-body");
+  if (!d) return;
+  const rows = [["Opening stock", "opening", "in hand on the 1st"], ["Stock IN", "stockIn", ""], ["RFS", "rfs", "Workshop Out date"], ["Sold", "sold", "Delivery Date"],
+    ["Closing stock", "closing", "in hand at month end"], ["Booked (carried forward)", "bookedCf", "booked, not delivered by month end"], ["Under refurb at month end", "underRefurb", "in workshop, not RFS"]];
+  let h = '<div class="wb-muted" style="margin-bottom:6px">Stock IN counted by: <b>' + (d.source === "yard" ? "Yard Stock IN date (Accounts date if missing)" : "Accounts Stock In date") + '</b></div>';
+  h += '<div style="overflow-x:auto"><table class="rp-t"><tr><th></th>' + d.months.map(m => '<th>' + escHtml(m.label) + '</th>').join("") + '</tr>' +
+    rows.map(r => '<tr' + (r[1] === "closing" || r[1] === "opening" ? ' class="rp-sub"' : '') + '><td><b>' + escHtml(r[0]) + '</b>' + (r[2] ? '<div class="wb-muted" style="font-size:11px">' + escHtml(r[2]) + '</div>' : '') + '</td>' +
+      d.months.map(m => '<td>' + (m[r[1]] || 0) + '</td>').join("") + '</tr>').join("") + '</table></div>';
+  h += '<div class="wb-muted" style="font-size:12px;margin-top:6px">Closing = Opening + Stock IN - Sold. From IJ Mega Park (' + d.machines + ' machines; cancelled purchases left out).</div>';
+  if (d.notes && d.notes.length) h += '<div class="alert alert-info show" style="white-space:normal;margin-top:8px">' + d.notes.map(n => '\u2022 ' + escHtml(n)).join("<br>") + '</div>';
+  if (d.canSwitch) h += '<div style="margin-top:10px"><div class="wb-muted">Admin: count Stock IN by (' + d.yardMissing + ' machine(s) in hand still have no Yard Stock IN date)</div>' +
+    '<div class="wb-seg" style="margin-top:4px">' + [["accounts", "Accounts date"], ["yard", "Yard Stock IN date"]].map(o => '<button type="button" class="' + (d.source === o[0] ? "on" : "") + '" onclick="rpSetSource(\'' + o[0] + '\')">' + o[1] + '</button>').join("") + '</div></div>';
+  body.innerHTML = h;
+}
+async function rpSetSource(src) {
+  if (rpData && rpData.source === src) return;
+  showBusyOverlay();
+  try {
+    const d = await callApi("reportSource", { source: src });
+    if (!d.success) { showToast(d.error || "Not changed."); return; }
+    rpData = d; pcacheSave("rp", d); renderReport();
+  } catch (e) { showToast("No connection - try again."); }
+  finally { hideBusyOverlay(); }
+}
 async function inspPdf(mn) {
   showBusyOverlay();
   try {
