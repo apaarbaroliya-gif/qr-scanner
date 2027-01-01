@@ -3676,6 +3676,7 @@ function ysList() {
   const p = ysPack, el = document.getElementById("ys-list"); if (!el) return;
   let list = p.list.filter(x => ysTab === "wait" ? x.status === "Waiting Stock IN" : ysTab === "removed" ? (x.status === "Removed" || x.status === "Cancelled") : ysTab === "late" ? (x.status === "Not received" || x.status === "Delayed") : x.status === "In");
   if (ysQ.trim()) { const w = ysQ.trim().toUpperCase().split(/\s+/); list = list.filter(x => { const t = [x.machineNumber, x.rcNo, x.model, x.brand, x.chassis].join(" ").toUpperCase(); return w.every(k => t.includes(k)); }); }
+  if (!list.length && ysQ.trim()) { el.innerHTML = ysElsewhere(ysQ); return; }
   el.innerHTML = list.length ? list.map(x => {
     const late = x.status === "Waiting Stock IN" && x.due && x.due < Date.now();
     return '<div class="task-card' + (late ? ' pr-late' : '') + '"><div class="task-title">' + escHtml(x.machineNumber) + (x.source === "Yard added" ? ' <span class="im-tag">added in yard</span>' : '') + '</div>' +
@@ -3690,6 +3691,20 @@ function ysList() {
       (p.canMark && x.status !== "In" && x.status !== "Cancelled" && x.source !== "Yard added" ? '<button class="btn btn-success" style="margin-top:8px" onclick="ysIn(' + escAttr(JSON.stringify(x.machineNumber)) + ')">\u2714 Stock IN - it is in the yard</button>' : '') +
       (p.canMark && x.canNotReceive ? '<button class="btn btn-outline" style="margin-top:6px" onclick="ysNotRcvd(' + escAttr(JSON.stringify(x.machineNumber)) + ')">\u2716 Not received (' + (p.notReceivedDays || 7) + '+ days after accounts stock-in)</button>' : '') + '</div>';
   }).join("") : '<div class="notif-empty">' + (ysTab === "wait" ? "\u2705 Every inventory machine is marked." : "Nothing here.") + '</div>';
+}
+// 1 Jan 2027: the search found nothing in this tab - say where the machine is (another tab, or Sold / Booked / RFS / Under Refurb + bay)
+function ysElsewhere(q) {
+  const p = ysPack, w = q.trim().toUpperCase().split(/\s+/);
+  const hit = t => w.every(k => t.toUpperCase().includes(k));
+  const tabName = { "Waiting Stock IN": "To mark IN", "In": "In yard", "Not received": "Not received", "Delayed": "Not received", "Removed": "Removed", "Cancelled": "Removed" };
+  const inv = p.list.filter(x => hit([x.machineNumber, x.rcNo, x.model, x.brand, x.chassis].join(" ")));
+  const oth = (p.others || []).filter(x => hit([x.mn, x.rc, x.model, x.chassis].join(" ")));
+  if (!inv.length && !oth.length) return '<div class="notif-empty">No machine matches "' + escHtml(q) + '" - not in the system.</div>';
+  return '<div class="wb-muted" style="margin:4px 0">Not in this list. Found:</div>' +
+    inv.map(x => '<div class="task-card"><div class="task-title">' + escHtml(x.machineNumber) + '</div><div class="task-sub">RC: ' + escHtml(x.rcNo || "\u2014") + ' | ' + escHtml(x.model || "") + '</div>' +
+      '<div class="task-meta">In Inventory - <a href="#" onclick="event.preventDefault();ysTab=\'' + ({ "Waiting Stock IN": "wait", "In": "in", "Not received": "late", "Delayed": "late" }[x.status] || "removed") + '\';renderYardStock()">' + escHtml(tabName[x.status] || x.status) + ' tab</a></div></div>').join("") +
+    oth.slice(0, 15).map(x => '<div class="task-card"><div class="task-title">' + escHtml(x.mn) + ' <span class="im-tag">' + escHtml(x.status) + '</span></div><div class="task-sub">RC: ' + escHtml(x.rc || "\u2014") + (x.model ? ' | ' + escHtml(x.model) : '') + '</div>' +
+      '<div class="task-meta"><b>' + escHtml(x.status) + '</b>' + (x.detail ? ' \u00B7 ' + escHtml(x.detail) : '') + ' - not in inventory</div></div>').join("");
 }
 async function ysIn(mn) {
   showBusyOverlay();
