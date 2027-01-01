@@ -391,6 +391,8 @@
 .rp-t td:first-child { text-align: left; min-width: 120px; }
 .rp-t th { background: rgba(127,127,127,.18); font-size: 13px; }
 .rp-t tr.rp-sub td { background: rgba(127,127,127,.10); font-weight: bold; }
+.rp-t tr.rp-part td { font-size: 13px; }
+.rp-t tr.rp-sep td { border-top: 3px solid rgba(127,127,127,.6); }
 </style>
 </head>
 <body>
@@ -6414,13 +6416,14 @@ async function openReport(force) {
 function renderReport() {
   const d = rpData, body = document.getElementById("rp-body");
   if (!d) return;
-  const rows = [["Opening stock", "opening", "in hand on the 1st"], ["Stock IN", "stockIn", ""], ["RFS", "rfs", "Workshop Out date"], ["Sold", "sold", "Delivery Date"],
-    ["Closing stock", "closing", "in hand at month end"], ["Booked (carried forward)", "bookedCf", "booked, not delivered by month end"], ["Under refurb at month end", "underRefurb", "in workshop, not RFS"]];
+  const rows = [["Opening stock", "opening", "= last month's closing"], ["+ Stock IN", "stockIn", ""], ["\u2212 Sold", "sold", "real Delivery Date"],
+    ["= Closing stock", "closing", "in hand at month end / today"], ["\u00A0\u00A0Booked", "cBooked", "not delivered yet"], ["\u00A0\u00A0RFS standing", "cRfs", "RFS, not booked"],
+    ["\u00A0\u00A0In workshop", "cWorkshop", "under refurb"], ["\u00A0\u00A0Inventory", "cInventory", "not in the workshop yet"], ["Made RFS in the month", "madeRfs", "Workshop Out date"]];
   let h = '<div class="wb-muted" style="margin-bottom:6px">Stock IN counted by: <b>' + (d.source === "yard" ? "Yard Stock IN date (Accounts date if missing)" : "Accounts Stock In date") + '</b></div>';
   h += '<div style="overflow-x:auto"><table class="rp-t"><tr><th></th>' + d.months.map(m => '<th>' + escHtml(m.label) + '</th>').join("") + '</tr>' +
-    rows.map(r => '<tr' + (r[1] === "closing" || r[1] === "opening" ? ' class="rp-sub"' : '') + '><td><b>' + escHtml(r[0]) + '</b>' + (r[2] ? '<div class="wb-muted" style="font-size:11px">' + escHtml(r[2]) + '</div>' : '') + '</td>' +
+    rows.map(r => '<tr' + (r[1] === "closing" || r[1] === "opening" ? ' class="rp-sub"' : /^c[A-Z]/.test(r[1]) ? ' class="rp-part"' : r[1] === "madeRfs" ? ' class="rp-sep"' : '') + '><td><b>' + escHtml(r[0]) + '</b>' + (r[2] ? '<div class="wb-muted" style="font-size:11px">' + escHtml(r[2]) + '</div>' : '') + '</td>' +
       d.months.map(m => '<td>' + (m[r[1]] || 0) + '</td>').join("") + '</tr>').join("") + '</table></div>';
-  h += '<div class="wb-muted" style="font-size:12px;margin-top:6px">Closing = Opening + Stock IN - Sold. From IJ Mega Park (' + d.machines + ' machines; cancelled purchases left out).</div>';
+  h += '<div class="wb-muted" style="font-size:12px;margin-top:6px">Closing = Opening + Stock IN − Sold = Booked + RFS standing + In workshop + Inventory. From IJ Mega Park (' + d.machines + ' machines; cancelled purchases left out).</div>';
   if (d.notes && d.notes.length) h += '<div class="alert alert-info show" style="white-space:normal;margin-top:8px">' + d.notes.map(n => '\u2022 ' + escHtml(n)).join("<br>") + '</div>';
   if (d.canSwitch) h += '<div style="margin-top:10px"><div class="wb-muted">Admin: count Stock IN by (' + d.yardMissing + ' machine(s) in hand still have no Yard Stock IN date)</div>' +
     '<div class="wb-seg" style="margin-top:4px">' + [["accounts", "Accounts date"], ["yard", "Yard Stock IN date"]].map(o => '<button type="button" class="' + (d.source === o[0] ? "on" : "") + '" onclick="rpSetSource(\'' + o[0] + '\')">' + o[1] + '</button>').join("") + '</div></div>';
