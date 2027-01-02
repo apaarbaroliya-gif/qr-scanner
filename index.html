@@ -9064,11 +9064,12 @@ function fcRender() {
   const el = document.getElementById("au-body"); if (!el) return;
   const canView = fcPack && fcPack.canView;
   let h = auTabsHtml();
-  if (canView) h += '<div class="wb-seg" style="margin-bottom:8px">' + [["count", "Count"], ["mine", "My counts"], ["res", "Results"]].map(o => '<button class="' + (fcView === o[0] ? "on" : "") + '" onclick="fcView=\'' + o[0] + '\';fcRender()">' + o[1] + '</button>').join("") + '</div>';
+  if (canView) h += '<div class="wb-seg" style="margin-bottom:8px">' + [["count", "Count"], ["mine", "Mine"], ["chk", "Check (" + ((fcPack.checks && fcPack.checks.open) || 0) + ")"], ["res", "Results"]].map(o => '<button class="' + (fcView === o[0] ? "on" : "") + '" onclick="fcView=\'' + o[0] + '\';fcRender()">' + o[1] + '</button>').join("") + '</div>';
   else h += '<div class="wb-seg" style="margin-bottom:8px">' + [["count", "Count"], ["mine", "My counts"]].map(o => '<button class="' + (fcView === o[0] ? "on" : "") + '" onclick="fcView=\'' + o[0] + '\';fcRender()">' + o[1] + '</button>').join("") + '</div>';
   h += '<div id="fc-status" class="wb-muted" style="font-size:12px;margin-bottom:6px">' + fcStatusHtml() + '</div>';
   if (fcView === "mine") h += fcMineHtml();
   else if (fcView === "res" && canView) h += fcResHtml();
+  else if (fcView === "chk" && canView) h += fcChkHtml();
   else h += fcCountHtml();
   el.innerHTML = h;
   if (fcView === "count") {
@@ -9087,7 +9088,7 @@ function fcCountHtml() {
   h += '<label>Location <span class="wb-muted">(rack / shelf / area - stays till you change it)</span></label>' +
     '<input type="text" id="fc-loc" list="fc-locs" value="' + escAttr(fcLoc()) + '" placeholder="e.g. Rack A3" oninput="try{localStorage.setItem(\'fc_loc_\'+currentUser,this.value.trim())}catch(e){}">' +
     '<datalist id="fc-locs">' + locs.map(l => '<option value="' + escAttr(l) + '">').join("") + '</datalist>';
-  if (fcMatchFor) h += '<div class="alert alert-info show" style="margin-top:6px">Matching a Not-in-Zoho count: <b>' + escHtml(fcMatchFor.written) + '</b> - pick its Zoho item below. <a href="#" onclick="event.preventDefault();fcMatchFor=null;fcView=\'res\';fcRender()">Cancel</a></div>';
+  if (fcMatchFor) h += '<div class="alert alert-info show" style="margin-top:6px">Pick the right Zoho item for this count: <b>' + escHtml(fcMatchFor.written) + '</b> - pick its Zoho item below. <a href="#" onclick="event.preventDefault();fcView=fcMatchFor.back||\'res\';fcMatchFor=null;fcRender()">Cancel</a></div>';
   if (!fcSel) {
     h += '<label style="margin-top:8px">Item <span class="wb-muted">(type anything written on it: name, part no., brand)</span></label>' +
       '<input type="search" id="fc-q" autocomplete="off" placeholder="e.g. 333 seal kit, 550/42835, filter hydraulic" oninput="fcQ=this.value;fcShowResults()">' +
@@ -9130,7 +9131,7 @@ async function fcPick(i) {
     try {
       const d = await callApi("auditFullEdit", { id: fcMatchFor.id, action: "match", itemId: o.id });
       if (!d.success) { showToast(d.error || "Not saved."); return; }
-      showToast("Matched."); fcMatchFor = null; fcView = "res"; fcQ = ""; await fcLoad(); fcRender();
+      showToast("Matched."); fcView = fcMatchFor.back || "res"; fcMatchFor = null; fcQ = ""; await fcLoad(); fcRender();
     } catch (e) { showToast("No connection."); } finally { hideBusyOverlay(); }
     return;
   }
@@ -9256,7 +9257,62 @@ function fcResHtml() {
   h += '<div class="wb-section">Latest counts</div>' + s.recent.slice(0, 30).map(v => '<div class="wb-muted" style="font-size:12px">' + auFmt(v.at) + ' \u00B7 ' + escHtml(who(v.by)) + ' \u00B7 ' + escHtml(v.nz ? v.written + ' (not in Zoho)' : v.part) + ' \u00D7 ' + v.qty + ' \u00B7 ' + escHtml(v.loc) + ' <a href="#" onclick="event.preventDefault();fcShowPhoto(\'' + escAttr(v.id) + '\')">\uD83D\uDCF7</a> <a href="#" onclick="event.preventDefault();fcEditQty(\'' + escAttr(v.id) + '\',' + v.qty + ')">edit</a> <a href="#" onclick="event.preventDefault();fcDel(\'' + escAttr(v.id) + '\')">delete</a></div>').join("");
   return h;
 }
-function fcStartMatch(id) { const v = fcPack.summary.toMatch.find(x => x.id === id); if (!v) return; fcMatchFor = v; fcView = "count"; fcSel = null; fcQ = v.written; fcRender(); }
+// ===== Parts Head check cards (2 Jan 2027) =====
+let fcChkTab = "open";
+function fcLineHtml(v, act) {
+  return '<div style="border-top:1px solid var(--border,#333);padding:6px 0;font-size:13px"><b>' + v.qty + '</b> \u00B7 ' + escHtml(v.loc + (v.bin ? " \u00B7 bin " + v.bin : "")) +
+    ' <span class="wb-muted">\u00B7 ' + escHtml(who(v.by)) + ' \u00B7 ' + auFmt(v.at) + '</span>' + (v.nz && v.matchedName ? ' <span class="im-tag">was "' + escHtml(v.written) + '"</span>' : '') +
+    '<div style="display:flex;gap:10px;flex-wrap:wrap;margin-top:2px"><a href="#" onclick="event.preventDefault();fcShowPhoto(\'' + escAttr(v.id) + '\')">\uD83D\uDCF7 Photo</a>' +
+    (v.photo ? '<a href="https://drive.google.com/file/d/' + escAttr(v.photo) + '/view" target="_blank">Open in Drive</a>' : '') +
+    (act ? '<a href="#" onclick="event.preventDefault();fcStartMatchLine(\'' + escAttr(v.id) + '\',' + escAttr(JSON.stringify(v.nz && !v.matchedName ? v.written : (v.matchedName || v.part))) + ')">Move to other item</a>' +
+      '<a href="#" onclick="event.preventDefault();fcDel(\'' + escAttr(v.id) + '\')">Delete (double count)</a>' : '') + '</div></div>';
+}
+function fcChkHtml() {
+  const c = fcPack.checks || { cards: [], fixed: [], done: [] }, act = !!fcPack.canAct;
+  let h = '<div class="wb-seg" style="margin-bottom:8px">' + [["open", "To check (" + c.cards.length + ")"], ["fixed", "Fixed in Zoho (" + c.fixed.length + ")"], ["done", "Decided (" + c.done.length + ")"]]
+    .map(o => '<button class="' + (fcChkTab === o[0] ? "on" : "") + '" onclick="fcChkTab=\'' + o[0] + '\';fcRender()">' + o[1] + '</button>').join("") + '</div>';
+  if (!act) h += '<div class="wb-muted" style="font-size:12px">View only - the Parts Head decides.</div>';
+  if (fcChkTab === "open") {
+    if (!c.cards.length) h += '<div class="notif-empty">\u2705 Nothing to check.</div>';
+    c.cards.forEach(x => {
+      if (x.nzLine) {
+        const v = x.lines[0];
+        h += '<div class="card sr-card pr-late"><div><span class="im-tag">Not in Zoho</span> <b>' + escHtml(x.part) + '</b> \u00D7 <b>' + x.qty + '</b></div>' + fcLineHtml(Object.assign({}, v, { nz: false }), false) +
+          (act ? '<div style="display:flex;gap:6px;flex-wrap:wrap;margin-top:6px"><button class="btn btn-success wb-small" style="width:auto" onclick="fcStartMatchLine(\'' + escAttr(v.id) + '\',' + escAttr(JSON.stringify(v.written)) + ')">Match to Zoho item</button>' +
+            '<button class="btn btn-outline wb-small" style="width:auto" onclick="fcLineDecide(\'' + escAttr(v.id) + '\',\'fixedZoho\')">Fixed in Zoho</button>' +
+            '<button class="btn btn-outline wb-small" style="width:auto" onclick="fcLineDecide(\'' + escAttr(v.id) + '\',\'newItem\')">Need stock adjustment</button></div>' : '') + '</div>';
+        return;
+      }
+      const d = x.diff || 0;
+      h += '<div class="card sr-card' + (d ? ' pr-late' : '') + '"><div><b>' + escHtml(x.part) + '</b></div>' +
+        '<div class="au-grid"><div><span>Counted</span><b>' + x.qty + '</b></div><div><span>Zoho</span><b>' + x.zoho + '</b></div><div><span>Difference</span><b class="' + (d ? 'wb-cant' : 'im-ok') + '">' + (d > 0 ? '+' : '') + d + '</b></div></div>' +
+        (x.multi ? '<div class="wb-need" style="font-size:12px">Counted in ' + x.lines.length + ' entries / different places - verify it is not counted twice</div>' : '') +
+        (d ? '<div class="wb-muted" style="font-size:12px">\u23F3 Counting may still be going on - other places may not be counted yet.' + (x.rate ? ' Value Rs ' + Math.round(d * x.rate).toLocaleString("en-IN") + '.' : '') + '</div>' : '') +
+        (x.changed ? '<div class="wb-cant" style="font-size:12px">New count after your "' + escHtml(x.changed) + '" decision - check again.</div>' : '') +
+        x.lines.map(v => fcLineHtml(v, act)).join("") +
+        (act ? '<div style="display:flex;gap:6px;flex-wrap:wrap;margin-top:6px">' + (d ? '<button class="btn btn-outline wb-small" style="width:auto" onclick="fcDecide(\'' + escAttr(x.id) + '\',\'Fixed in Zoho\')">Fixed in Zoho</button>' +
+          '<button class="btn btn-success wb-small" style="width:auto" onclick="fcDecide(\'' + escAttr(x.id) + '\',\'Need adjustment\')">Need stock adjustment</button>' :
+          '<button class="btn btn-success wb-small" style="width:auto" onclick="fcDecide(\'' + escAttr(x.id) + '\',\'OK\')">\u2714 Verified OK</button>') + '</div>' : '') + '</div>';
+    });
+  } else if (fcChkTab === "fixed") {
+    h += '<div class="wb-muted" style="font-size:12px">Recheck these the day after the final adjustment: counted vs Zoho now.</div>';
+    h += c.fixed.map(x => '<div class="wb-inv" style="padding:6px"><div><b>' + escHtml(x.part) + '</b>' + (x.nzLine ? ' <span class="im-tag">was Not in Zoho</span>' : '') +
+      '<div class="wb-muted" style="font-size:12px">Counted ' + x.qty + (x.nzLine ? '' : ' \u00B7 Zoho now ' + x.zoho + ' \u00B7 ' + (x.diff ? '<b class="wb-cant">still ' + (x.diff > 0 ? '+' : '') + x.diff + '</b>' : '<b class="im-ok">matches now</b>')) + '</div>' +
+      x.lines.map(v => fcLineHtml(v, false)).join("") + '</div></div>').join("") || '<div class="notif-empty">None.</div>';
+  } else {
+    h += c.done.map(x => '<div class="wb-muted" style="font-size:13px;padding:4px 0"><b>' + escHtml(x.part) + '</b> \u00B7 ' + escHtml(x.decision === "OK" ? "Verified OK" : x.decision === "Need adjustment" ? "Need stock adjustment" : x.decision) +
+      (x.nzLine ? ' (new item)' : ' \u00B7 counted ' + x.qty + ' / Zoho ' + x.zoho) + (x.decidedBy ? ' \u00B7 ' + escHtml(who(x.decidedBy)) : '') + '</div>').join("") || '<div class="notif-empty">None.</div>';
+  }
+  return h;
+}
+async function fcDecide(itemId, decision) {
+  showBusyOverlay();
+  try { const d = await callApi("auditFullDecide", { itemId: itemId, decision: decision }); if (!d.success) { showToast(d.error || "Not saved."); return; } await fcLoad(); fcRender(); showToast("Saved."); }
+  catch (e) { showToast("No connection."); } finally { hideBusyOverlay(); }
+}
+async function fcLineDecide(id, action) { await fcEdit({ id: id, action: action }); }
+function fcStartMatchLine(id, label) { fcMatchFor = { id: id, written: label, back: fcView }; fcView = "count"; fcSel = null; fcQ = label; fcRender(); }
+function fcStartMatch(id) { const v = fcPack.summary.toMatch.find(x => x.id === id); if (!v) return; fcMatchFor = Object.assign({ back: "res" }, v); fcView = "count"; fcSel = null; fcQ = v.written; fcRender(); }
 async function fcNewItem(id) { if (confirm("Mark as a new item to create in Zoho?")) await fcEdit({ id: id, action: "newItem" }); }
 async function fcAdjust() {
   showBusyOverlay();
