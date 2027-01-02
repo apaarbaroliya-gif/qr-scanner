@@ -1191,7 +1191,7 @@ const MODULE_META = {
   "Parts Needed": { icon: "&#128722;", desc: "Ask for parts (photo + voice) - the Parts Coordinator orders them; vendors" },
   "Consumables": { icon: "&#129533;", desc: "Parts Executive: add 10 consumables a day that are not in Zoho, with photos" },
   "Outside Check": { icon: "&#127959;&#65039;", desc: "Parts Executive: count the big items kept outside every day, with photos" },
-  "Audit": { icon: "&#128269;", desc: "Parts Head: count 30 items a day (12 by value + 18 by use) with photos" },
+  "Audit": { icon: "&#128269;", desc: "100% parts count (photo + item + qty + location) and the daily 30-item audit" },
   "Parts Issues": { icon: "&#9888;&#65039;", desc: "Parts Head: every parts problem in one list - fix it, then Resolved" },
   "Parts Check": { icon: "&#128203;", desc: "Parts team: verify 20 parts a day - every field + photos" },
   "Section Tasks": { icon: "&#9881;", desc: "Team leads: start, pause and end your section's jobs" }
@@ -5139,7 +5139,8 @@ function renderWorkshopBoard() {
   html += v.inventory.length ? v.inventory.map(m =>
     '<div class="wb-inv"><div><b>' + escHtml(m.machineNumber) + '</b>' + wbPrioChip(m) + (m.cat ? ' <span class="im-tag">Cat ' + escHtml(m.cat) + '</span>' : '') + (m.yardAdded ? ' <span class="im-tag">not in system yet</span>' : '') + ' <span class="wb-muted">' + escHtml(m.model) + ' \u00B7 ' + escHtml(m.rcNo) + '</span>' +
     '<div class="wb-muted">YOM ' + escHtml(m.yom || '-') + ' \u00B7 HP ' + escHtml(m.hp || '-') + '</div>' +
-    (m.daysWaiting != null ? '<div class="wb-muted">' + m.daysWaiting + ' days since stock-in' + (m.prioDays ? ' \u00B7 Purchase TAT ' + m.prioDays + ' d' : '') + '</div>' : '') +
+    (m.daysWaiting != null ? '<div class="wb-muted">' + wbAgeChip(m.daysWaiting) + ' since stock-in' + (m.prioDays ? ' \u00B7 Purchase TAT ' + m.prioDays + ' d' : '') + '</div>' : '') +
+    (m.hpGroup ? '<div class="wb-muted" style="font-size:12px">' + escHtml(m.hpGroup) + ': ' + (m.rfsSameHp || 0) + ' in RFS \u00B7 YOM ' + escHtml(m.yom || '-') + ': ' + (m.rfsSameYom || 0) + ' in RFS</div>' : '') +
     (m.needsType ? '<div class="wb-need">\u23F3 queued for ' + escHtml(m.needsType) + '</div>' : '') + '</div>' +
     '<div style="display:flex;gap:6px;flex-wrap:wrap;justify-content:flex-end"><button class="btn btn-outline wb-small" onclick="wbCopyInv(\'' + escHtml(m.machineNumber) + '\')">Copy details</button>' +
     (v.perms.bringIn ? '<button class="btn btn-outline wb-small" onclick="wbOpenRequest(\'' + escHtml(m.machineNumber) + '\',true)">Queue</button>' +
@@ -5239,6 +5240,12 @@ function wbRc(v, mn, rc) {
   return f && f.rcNo ? f.rcNo : "";
 }
 
+// 2 Jan 2027: total ageing from the Accounts Stock In date - orange over 60 days, red over 90
+function wbAgeChip(d) {
+  if (d == null || d === "") return "";
+  const n = Number(d), bg = n > 90 ? "#d32f2f" : n > 60 ? "#f57c00" : "#e0e0e0", fg = n > 60 ? "#fff" : "#333";
+  return '<span class="wb-age" style="background:' + bg + ';color:' + fg + ';border-radius:8px;padding:0 6px;font-size:12px;font-weight:600;white-space:nowrap">\u23F1 ' + n + ' d total</span>';
+}
 function wbTile(code, x, v) {
   if (!x) return '<div class="wb-tile empty"><div class="wb-code">' + escHtml(code) + '</div><div class="wb-muted">Empty</div></div>';
   const cls = x.workState === "Working" ? "green" : (x.workState === "Stopped" ? "red" : "");
@@ -5246,8 +5253,8 @@ function wbTile(code, x, v) {
     '<div class="wb-code">' + escHtml(code || "?") + (v.pending[x.machineNumber] ? ' <span title="not uploaded yet">⏳</span>' : '') + '</div>' +
     '<div class="wb-mn">' + escHtml(x.machineNumber) + wbPrioChip(x) + (x.stage === "Rework" ? ' <span class="wb-rw-tag">\uD83D\uDD27 Rework</span>' : '') + '</div>' +
     '<div class="wb-muted">' + escHtml(x.rcNo || "") + '</div>' +
-    '<div class="wb-muted">' + escHtml(x.model || "") + (x.aging != null ? ' \u00B7 ' + x.aging + ' d old' : '') + '</div>' +
-    (x.workshopIn ? '<div class="wb-muted" style="font-size:12px">\uD83C\uDFED ' + Math.max(0, Math.floor((Date.now() - x.workshopIn) / 86400000)) + ' days in workshop</div>' : '') +
+    '<div class="wb-muted">' + escHtml(x.model || "") + (x.yom ? ' \u00B7 YOM ' + escHtml(x.yom) : '') + '</div>' +
+    ((x.workshopIn || x.aging != null) ? '<div class="wb-muted" style="font-size:12px">' + (x.workshopIn ? '\uD83C\uDFED ' + Math.max(0, Math.floor((Date.now() - x.workshopIn) / 86400000)) + ' days in workshop ' : '') + wbAgeChip(x.aging) + '</div>' : '') +
     '<div class="wb-state">' + (x.workState === "Working" ? "🟢 Working" : x.workState === "Stopped" ? "🔴 " + escHtml(x.stopReason) : "⚪ Not set") +
     (x.stateSince ? ' · ' + wbAgo(x.stateSince) : '') + '</div>' +
     (x.machineRuns === "No" ? '<div class="wb-cant">\u26D4 Can\'t run' + (x.howToMove === "Temporary step" ? ' \u00B7 temp step' : '') + '</div>' : '') +
@@ -5754,7 +5761,7 @@ function sbLocalView() {
     if (a.type === "REWORK_APPROVE") (x.rework || []).forEach(r => { if (r.id === a.reworkId) r.status = (a.keep || []).length ? "Open" : "Not approved"; });
     if (a.type === "REWORK_RAISE" && x.salesStage === "Booked") x.custRework = "Entered";
     if (a.type === "DO_RECEIVED") { x.doReceived = now; x.deliveryAt = a.deliveryAt || null; x.deliveryStatus = "Waiting Sales Head"; x.rework.forEach(r => { if (r.status === "Waiting for DO") r.status = "Open"; if (a.deliveryAt) r.dueAt = a.deliveryAt; }); }
-    if (a.type === "SOLD") { x.salesStage = "Sold"; x.soldAt = now; }
+    if (a.type === "SOLD") { x.salesStage = "Sold"; x.soldAt = a.deliveryAt || now; }
     if (a.type === "REWORK_RAISE") x.rework.push({ type: "(not uploaded)", request: a.text || (a.problems || []).map((p, i) => (i + 1) + ") " + p.text).join("; "),
       problems: a.problems ? JSON.stringify(a.problems) : "", status: "Not uploaded", raisedAt: now });
     if (a.type === "REWORK_APPROVE") x.rework.forEach(r => { if (r.id === a.reworkId) r.status = (a.keep || []).length ? "Approving (not uploaded)" : "Rejecting (not uploaded)"; });
@@ -6018,6 +6025,14 @@ async function sbDo(type, bookingId) {
     const d = await pickDate(mn + " was never booked. Booking date? (often the same day as the delivery)", { max: 0, value: new Date().toISOString().slice(0, 10) });
     if (!d) return;
     act.bookingDate = d;
+  }
+  if (type === "SOLD") {
+    // 2 Jan 2027: the delivery date & time is typed here - written to the app and IJ Mega Park, no approval
+    const f = await askForm(mn + ": delivered (Sold)", [{ id: "at", label: "Delivery date & time", type: "datetime" }], "Mark Sold", "Written to IJ Mega Park as the Delivery Date - no approval needed.");
+    if (!f || !f.at) return;
+    const t = new Date(f.at).getTime();
+    if (!(t > 0) || t > Date.now() + 3600000) { showToast("The delivery time cannot be in the future."); return; }
+    act.deliveryAt = t;
   } else if (type === "DO_RECEIVED") {
     // 22 Dec 2026: expected delivery date & time = the workshop's deadline for the rework; Sales Head approves / changes it
     const rw = x ? x.rework.filter(r => ["Open", "In Progress", "Waiting for DO", "Not uploaded"].indexOf(r.status) !== -1) : [];
@@ -6427,13 +6442,38 @@ async function openReport(force) {
     rpData = d; pcacheSave("rp", d); renderReport();
   } catch (e) { if (!rpData) showAlert(document.getElementById("alert-rp"), "error", "No connection - try again."); }
 }
+let rpTab = "flow";
+function rpSetTab(t) { rpTab = t; renderReport(); }
+// 2 Jan 2027: machines in hand today by YOM / HP group
+function rpGroupHtml(d, kind) {
+  const gs = (d.groups && d.groups[kind]) || [];
+  const cols = [["inventory", "Inventory"], ["workshop", "Workshop"], ["rfs", "RFS"]];
+  const cell = (gi, c, n, plus) => n ? '<a href="#" class="rp-n' + (plus ? ' rp-plus' : '') + '" onclick="event.preventDefault();rpOpenGroup(\'' + kind + '\',' + gi + ',\'' + c + '\')">' + (plus ? "+" : "") + n + '</a>' : (plus ? "" : "0");
+  const tot = { inventory: 0, workshop: 0, rfs: 0, plus: 0 };
+  let h = '<div style="overflow-x:auto"><table class="rp-t"><tr><th>' + (kind === "yom" ? "YOM" : "Group") + '</th>' + cols.map(c => '<th>' + c[1] + '</th>').join("") + '<th>Total</th></tr>';
+  gs.forEach((g, gi) => {
+    cols.forEach(c => tot[c[0]] += g[c[0]].length); tot.plus += g.plus.length;
+    const t = g.inventory.length + g.workshop.length + g.rfs.length;
+    h += '<tr><td><b>' + escHtml(g.key) + '</b></td>' + cols.map(c => '<td>' + cell(gi, c[0], g[c[0]].length) + (c[0] === "inventory" ? cell(gi, "plus", g.plus.length, true) : "") + '</td>').join("") + '<td><b>' + t + '</b></td></tr>';
+  });
+  h += '<tr class="rp-sub"><td><b>Total</b></td>' + cols.map(c => '<td><b>' + tot[c[0]] + '</b>' + (c[0] === "inventory" && tot.plus ? ' <span class="rp-plus">+' + tot.plus + '</span>' : '') + '</td>').join("") + '<td><b>' + (tot.inventory + tot.workshop + tot.rfs) + '</b></td></tr></table></div>';
+  h += '<div class="wb-muted" style="font-size:12px;margin-top:4px">Machines in hand today; booked machines are left out. + = purchased but not stocked in by the Yard Manager yet. Tap a number to see its machines.' +
+    (kind === "hp" ? ' 4WD and XT (Xtra / Extra) machines are counted only in their own group.' : '') + '</div>';
+  return h;
+}
+function rpOpenGroup(kind, gi, col) {
+  const g = rpData.groups[kind][gi];
+  rpShowList((kind === "yom" ? "YOM " : "") + g.key + " \u00B7 " + ({ inventory: "Inventory", workshop: "Workshop", rfs: "RFS", plus: "not stocked in yet" })[col], g[col] || [], ["g", kind, gi, col]);
+}
 function renderReport() {
   const d = rpData, body = document.getElementById("rp-body");
   if (!d) return;
+  const tabs = '<div class="wb-seg" style="margin-bottom:8px">' + [["flow", "Stock flow"], ["yom", "YOM wise"], ["hp", "HP wise"]].map(o => '<button type="button" class="' + (rpTab === o[0] ? "on" : "") + '" onclick="rpSetTab(\'' + o[0] + '\')">' + o[1] + '</button>').join("") + '</div>';
+  if (rpTab !== "flow") { body.innerHTML = tabs + (d.groups ? rpGroupHtml(d, rpTab) : '<div class="wb-muted">Pull down / open again to load.</div>'); return; }
   const rows = [["Opening stock", "opening", "= last month's closing"], ["+ Stock IN", "stockIn", ""], ["\u2212 Sold", "sold", "real Delivery Date"],
     ["= Closing stock", "closing", "in hand at month end / today"], ["\u00A0\u00A0Booked", "cBooked", "not delivered yet"], ["\u00A0\u00A0RFS standing", "cRfs", "RFS, not booked"],
     ["\u00A0\u00A0In workshop", "cWorkshop", "under refurb"], ["\u00A0\u00A0Inventory", "cInventory", "not in the workshop yet"], ["Made RFS in the month", "madeRfs", "Workshop Out date"]];
-  let h = '<div class="wb-muted" style="margin-bottom:6px">Stock IN counted by: <b>' + (d.source === "yard" ? "Yard Stock IN date (only machines stocked in)" : "Purchase month (purchase team sheet; + = not stocked in by the Yard Manager yet)") + '</b></div>';
+  let h = tabs + '<div class="wb-muted" style="margin-bottom:6px">Stock IN counted by: <b>' + (d.source === "yard" ? "Yard Stock IN date (only machines stocked in)" : "Purchase month (purchase team sheet; + = not stocked in by the Yard Manager yet)") + '</b></div>';
   h += '<div style="overflow-x:auto"><table class="rp-t"><tr><th></th>' + d.months.map(m => '<th>' + escHtml(m.label) + '</th>').join("") + '</tr>' +
     rows.map(r => '<tr' + (r[1] === "closing" || r[1] === "opening" ? ' class="rp-sub"' : /^c[A-Z]/.test(r[1]) ? ' class="rp-part"' : r[1] === "madeRfs" ? ' class="rp-sep"' : '') + '><td><b>' + escHtml(r[0]) + '</b>' + (r[2] ? '<div class="wb-muted" style="font-size:11px">' + escHtml(r[2]) + '</div>' : '') + '</td>' +
       d.months.map((m, mi) => '<td><a href="#" class="rp-n" onclick="event.preventDefault();rpOpen(' + mi + ',\'' + r[1] + '\')">' + (m[r[1]] || 0) + '</a>' + (m.plus && m.plus[r[1]] ? '<a href="#" class="rp-n rp-plus" onclick="event.preventDefault();rpOpen(' + mi + ',\'' + r[1] + '\',true)">+' + m.plus[r[1]] + '</a>' : '') + '</td>').join("") + '</tr>').join("") + '</table></div>' +
@@ -6447,10 +6487,15 @@ function renderReport() {
 // 1 Jan 2027: the machines behind a number, with their dates; a manager taps a date to ask for a change (Admin approves)
 const RP_ROWNAME = { opening: "Opening stock", stockIn: "Stock IN", sold: "Sold", closing: "Closing stock", cBooked: "Booked", cRfs: "RFS standing", cWorkshop: "In workshop", cInventory: "Inventory", madeRfs: "Made RFS" };
 function rpOpen(mi, key, plus) {
+  if (mi === "g") return rpOpenGroup(key, plus[0], plus[1]);
   const d = rpData, m = d.months[mi], list = ((plus ? m.plusLists : m.lists) || {})[key] || [];
-  wbSheetCtx = { rp: [mi, key, plus] };
+  rpShowList(RP_ROWNAME[key] + (plus ? ' - not stocked in yet' : '') + ' \u00B7 ' + m.label, list, [mi, key, plus]);
+}
+function rpShowList(title, list, ctx) {
+  const d = rpData;
+  wbSheetCtx = { rp: ctx[0] === "g" ? ["g", ctx[1], [ctx[2], ctx[3]]] : ctx };
   const f = d.fields || {}, can = d.canEdit || [];
-  let h = '<h3>' + escHtml(RP_ROWNAME[key] || key) + (plus ? ' - not stocked in yet' : '') + ' \u00B7 ' + escHtml(m.label) + ' (' + list.length + ')</h3>';
+  let h = '<h3>' + escHtml(title) + ' (' + list.length + ')</h3>';
   if (can.length) h += '<div class="wb-muted" style="font-size:12px">Tap an underlined date to change it' + (can.length < 6 ? ' (the Admin approves)' : '') + '.</div>';
   h += list.map(mn => {
     const x = d.machines[mn] || { d: {} }, pend = x.pending || {};
@@ -8939,27 +8984,287 @@ async function vdSave() {
 // ============================================================
 // AUDIT - Parts Head counts 20 items by value + 30 by consumption a day, with photos
 // ============================================================
-let auPack = null, auTab = "todo";
+let auPack = null, auTab = Date.now() < new Date(2027, 0, 10).getTime() ? "full" : "todo";
+// ============================================================
+// 100% PARTS COUNT (2 Jan 2027): 1 photo + Zoho item (smart search) + qty + location; "Not in Zoho" for the rest
+// ============================================================
+let fcItems = null, fcIdx = null, fcPack = null, fcSel = null, fcPhoto = null, fcQ = "", fcView = "count", fcMatchFor = null, fcPendN = 0, fcUp = false;
+function fcNorm(s) { return String(s || "").toUpperCase().replace(/[^A-Z0-9]+/g, " ").trim(); }
+function fcCompact(s) { return String(s || "").toUpperCase().replace(/[^A-Z0-9]/g, ""); }
+function fcBuildIdx() {
+  fcIdx = (fcItems || []).map(o => {
+    const t = fcNorm([o.n, o.sku, o.pn, o.b].filter(Boolean).join(" "));
+    return { o: o, toks: Array.from(new Set(t.split(" ").filter(Boolean))), c: fcCompact([o.n, o.sku, o.pn].filter(Boolean).join(" ")) };
+  });
+}
+function fcBigrams(s) { const a = []; for (let i = 0; i < s.length - 1; i++) a.push(s.slice(i, i + 2)); return a; }
+function fcSim(a, b) {   // Dice similarity of letter pairs (typos, missing letters)
+  if (Math.abs(a.length - b.length) > 3) return 0;
+  const x = fcBigrams(a), y = fcBigrams(b); if (!x.length || !y.length) return 0;
+  let n = 0; const yy = y.slice();
+  x.forEach(g => { const i = yy.indexOf(g); if (i !== -1) { n++; yy.splice(i, 1); } });
+  return 2 * n / (x.length + y.length);
+}
+// type whatever is visible on the part (words, part number with or without dashes, brand) - closest items first
+function fcSearch(q, max) {
+  if (!fcIdx) fcBuildIdx();
+  const qt = fcNorm(q).split(" ").filter(Boolean), qc = fcCompact(q);
+  if (!qt.length) return [];
+  const out = [];
+  fcIdx.forEach(x => {
+    let score = 0, hit = 0;
+    qt.forEach(t => {
+      let s = 0;
+      if (x.toks.indexOf(t) !== -1) s = 3;
+      else if (x.toks.some(k => k.indexOf(t) === 0)) s = t.length >= 2 ? 2.2 : 1;
+      else if (t.length >= 3 && x.c.indexOf(t) !== -1) s = 1.6;
+      else if (t.length >= 4 && !/\d/.test(t)) { let b = 0; x.toks.forEach(k => { const v = fcSim(t, k); if (v > b) b = v; }); if (b >= 0.5) s = b * 1.5; }
+      if (s) { hit++; if (/\d/.test(t)) s += 0.5; }
+      score += s;
+    });
+    if (qc.length >= 4 && x.c.indexOf(qc) !== -1) { score += 3; hit = Math.max(hit, qt.length); }
+    const need = qt.length <= 2 ? qt.length : qt.length - 1;
+    if (hit >= need && score > 0) out.push({ o: x.o, s: score - x.o.n.length / 400 });
+  });
+  out.sort((a, b) => b.s - a.s);
+  return out.slice(0, max || 25).map(r => r.o);
+}
+async function fcLoadItems(force) {
+  if (!fcItems) { const c = pcacheLoad("fc_items"); if (c && c.items) { fcItems = c.items; fcBuildIdx(); } }
+  const ci = pcacheLoad("fc_items");
+  if (fcItems && !force && ci && ci.at > Date.now() - 6 * 3600000) return;
+  try {
+    const d = await callApi("auditFullItems", {});
+    if (d.success) { fcItems = d.items; fcBuildIdx(); pcacheSave("fc_items", { items: d.items, at: Date.now() }); }
+  } catch (e) { /* keep the saved list */ }
+}
+async function fcLoad() {
+  const c = pcacheLoad("fc_" + currentUser); if (c && !fcPack) fcPack = c;
+  try { const d = await callApi("auditFull", {}); if (d.success) { fcPack = d; pcacheSave("fc_" + currentUser, d); } } catch (e) { /* offline */ }
+}
+async function fcOpen() {
+  document.getElementById("au-body").innerHTML = auTabsHtml() + '<div class="notif-empty">Loading the Zoho item list...</div>';
+  await Promise.all([fcLoadItems(false), fcLoad()]);
+  fcPendN = (await bgPhotos("fc")).length;
+  if (auTab === "full") fcRender();
+  fcFlush();
+}
+function fcLoc() { try { return localStorage.getItem("fc_loc_" + currentUser) || ""; } catch (e) { return ""; } }
+function fcTotals(id) { return (fcPack && fcPack.totals && fcPack.totals[id]) || null; }
+function fcRender() {
+  const el = document.getElementById("au-body"); if (!el) return;
+  const canView = fcPack && fcPack.canView;
+  let h = auTabsHtml();
+  if (canView) h += '<div class="wb-seg" style="margin-bottom:8px">' + [["count", "Count"], ["mine", "My counts"], ["res", "Results"]].map(o => '<button class="' + (fcView === o[0] ? "on" : "") + '" onclick="fcView=\'' + o[0] + '\';fcRender()">' + o[1] + '</button>').join("") + '</div>';
+  else h += '<div class="wb-seg" style="margin-bottom:8px">' + [["count", "Count"], ["mine", "My counts"]].map(o => '<button class="' + (fcView === o[0] ? "on" : "") + '" onclick="fcView=\'' + o[0] + '\';fcRender()">' + o[1] + '</button>').join("") + '</div>';
+  h += '<div id="fc-status" class="wb-muted" style="font-size:12px;margin-bottom:6px">' + fcStatusHtml() + '</div>';
+  if (fcView === "mine") h += fcMineHtml();
+  else if (fcView === "res" && canView) h += fcResHtml();
+  else h += fcCountHtml();
+  el.innerHTML = h;
+  if (fcView === "count") {
+    const s = document.getElementById("fc-q");
+    if (s && !fcSel) { s.value = fcQ; fcShowResults(); }
+  }
+}
+function fcStatusHtml() {
+  return '100% count ' + escHtml((fcPack && fcPack.session) || "") + ' \u00B7 ' + ((fcPack && fcPack.count) || 0) + ' counts saved' +
+    (fcPendN ? ' \u00B7 <b class="wb-cant">\u23F3 ' + fcPendN + ' on this phone, uploading</b> <a href="#" onclick="event.preventDefault();fcFlush(true)">retry</a>' : '') + (fcItems ? ' \u00B7 ' + fcItems.length + ' Zoho items' : '');
+}
+function fcCountHtml() {
+  const locs = (fcPack && fcPack.locations) || [];
+  let h = '<div class="card">';
+  h += '<label>Location <span class="wb-muted">(rack / shelf / area - stays till you change it)</span></label>' +
+    '<input type="text" id="fc-loc" list="fc-locs" value="' + escAttr(fcLoc()) + '" placeholder="e.g. Rack A3" oninput="try{localStorage.setItem(\'fc_loc_\'+currentUser,this.value.trim())}catch(e){}">' +
+    '<datalist id="fc-locs">' + locs.map(l => '<option value="' + escAttr(l) + '">').join("") + '</datalist>';
+  if (fcMatchFor) h += '<div class="alert alert-info show" style="margin-top:6px">Matching a Not-in-Zoho count: <b>' + escHtml(fcMatchFor.written) + '</b> - pick its Zoho item below. <a href="#" onclick="event.preventDefault();fcMatchFor=null;fcView=\'res\';fcRender()">Cancel</a></div>';
+  if (!fcSel) {
+    h += '<label style="margin-top:8px">Item <span class="wb-muted">(type anything written on it: name, part no., brand)</span></label>' +
+      '<input type="search" id="fc-q" autocomplete="off" placeholder="e.g. 333 seal kit, 550/42835, filter hydraulic" oninput="fcQ=this.value;fcShowResults()">' +
+      '<div id="fc-res"></div>';
+  } else {
+    const t = fcSel.nz ? null : fcTotals(fcSel.id);
+    h += '<div class="card" style="margin-top:8px;border:2px solid var(--primary, #f5b800)"><div>' + (fcSel.nz ? '<span class="im-tag">Not in Zoho</span> ' : '') + '<b>' + escHtml(fcSel.nz ? "Write the name / number on the part" : fcSel.n) + '</b></div>' +
+      (fcSel.nz ? '<input type="text" id="fc-wn" value="' + escAttr(fcSel.written || fcQ) + '" placeholder="Name / number seen on the part">' :
+        '<div class="wb-muted" style="font-size:12px">' + escHtml([fcSel.sku, fcSel.pn, fcSel.b].filter(Boolean).join(" \u00B7 ")) + '</div>' +
+        (t ? '<div class="wb-need" style="font-size:12px">Already counted: ' + t.qty + ' in ' + escHtml(t.locs.join(", ")) + ' - count only what is in THIS place</div>' : '')) +
+      '<a href="#" onclick="event.preventDefault();fcSel=null;fcPhoto=null;fcRender()">Change item</a></div>';
+    h += '<div style="display:flex;gap:8px;align-items:center;margin-top:8px">' +
+      '<button class="btn btn-outline" style="width:auto;margin:0 !important" onclick="fcTakePhoto()">' + (fcPhoto ? '\uD83D\uDCF7 Retake' : '\uD83D\uDCF7 Take photo') + '</button>' +
+      (fcPhoto ? '<img src="data:image/jpeg;base64,' + fcPhoto + '" style="height:56px;border-radius:6px">' : '<span class="wb-muted" style="font-size:12px">1 photo needed</span>') + '</div>' +
+      '<label style="margin-top:8px">Quantity counted here</label><input type="number" inputmode="decimal" min="0" step="any" id="fc-qty" placeholder="Qty">' +
+      '<button class="btn btn-success" onclick="fcSave()">Save count</button>';
+  }
+  return h + '</div>';
+}
+function fcShowResults() {
+  const box = document.getElementById("fc-res"); if (!box) return;
+  if (!fcItems) { box.innerHTML = '<div class="wb-muted">The Zoho item list is not on this phone yet - open again with network.</div>'; return; }
+  const q = fcQ.trim();
+  if (q.length < 2) { box.innerHTML = '<div class="wb-muted" style="font-size:12px">Type 2+ letters or numbers.</div>'; return; }
+  const r = fcSearch(q, 25);
+  box.innerHTML = r.map((o, i) => {
+    const t = fcTotals(o.id);
+    return '<div class="wb-inv" style="cursor:pointer;padding:8px" onclick="fcPick(' + i + ')"><div><b>' + escHtml(o.n) + '</b>' +
+      '<div class="wb-muted" style="font-size:11px">' + escHtml([o.sku, o.pn, o.b].filter(Boolean).join(" \u00B7 ")) + (fcMatchFor ? ' \u00B7 Zoho ' + o.q : '') + (t ? ' \u00B7 <span class="wb-need">counted ' + t.qty + '</span>' : '') + '</div></div><div class="wb-muted">&rsaquo;</div></div>';
+  }).join("") + (fcMatchFor ? '' : '<div class="wb-inv" style="cursor:pointer;padding:8px" onclick="fcPick(-1)"><div><b>\u2795 Not in the list - save as "Not in Zoho"</b><div class="wb-muted" style="font-size:11px">photo + the name written on it; the Parts Head matches it later</div></div></div>');
+  fcLastRes = r;
+}
+let fcLastRes = [];
+async function fcPick(i) {
+  if (fcMatchFor) {
+    const o = fcLastRes[i]; if (!o) return;
+    if (!confirm('Match "' + fcMatchFor.written + '" to ' + o.n + '?')) return;
+    showBusyOverlay();
+    try {
+      const d = await callApi("auditFullEdit", { id: fcMatchFor.id, action: "match", itemId: o.id });
+      if (!d.success) { showToast(d.error || "Not saved."); return; }
+      showToast("Matched."); fcMatchFor = null; fcView = "res"; fcQ = ""; await fcLoad(); fcRender();
+    } catch (e) { showToast("No connection."); } finally { hideBusyOverlay(); }
+    return;
+  }
+  fcSel = i < 0 ? { nz: true } : Object.assign({}, fcLastRes[i]);
+  fcPhoto = null; fcRender();
+  fcTakePhoto();
+}
+function fcTakePhoto() {
+  let inp = document.getElementById("fc-cam");
+  if (!inp) { inp = document.createElement("input"); inp.type = "file"; inp.accept = "image/*"; inp.capture = "environment"; inp.id = "fc-cam"; inp.style.display = "none"; inp.onchange = () => fcPhotoChosen(inp); document.body.appendChild(inp); }
+  inp.value = ""; inp.click();
+}
+async function fcPhotoChosen(inp) {
+  const f = inp.files && inp.files[0]; if (!f) return;
+  const keep = { q: (document.getElementById("fc-qty") || {}).value || "", w: (document.getElementById("fc-wn") || {}).value };
+  try { fcPhoto = await inspCompress(f); } catch (e) { showToast("Could not read the photo."); return; }
+  if (fcSel && fcSel.nz && keep.w !== undefined) fcSel.written = keep.w;
+  fcRender();
+  const q = document.getElementById("fc-qty"); if (q) { q.value = keep.q; q.focus(); }
+}
+async function fcSave() {
+  const loc = (document.getElementById("fc-loc").value || "").trim();
+  const qv = (document.getElementById("fc-qty").value || "").trim();
+  const wn = fcSel && fcSel.nz ? (document.getElementById("fc-wn").value || "").trim() : "";
+  if (!loc) { showToast("Type the location first."); return; }
+  if (!fcPhoto) { showToast("Take 1 photo of the item."); return; }
+  if (qv === "" || isNaN(Number(qv)) || Number(qv) < 0) { showToast("Type the quantity counted."); return; }
+  if (fcSel.nz && !wn) { showToast("Write the name / number seen on the part."); return; }
+  try { localStorage.setItem("fc_loc_" + currentUser, loc); } catch (e) { /* ignore */ }
+  const rec = { mod: "fc", itemId: fcSel.nz ? "" : fcSel.id, part: fcSel.nz ? wn : fcSel.n, notInZoho: !!fcSel.nz, writtenName: wn, qty: Number(qv), location: loc, base64: fcPhoto, countedAt: Date.now() };
+  try { await bgAddPhoto(rec); } catch (e) { showToast("Could not save on the phone: " + e.message); return; }
+  // count it locally at once (the "already counted" line)
+  if (fcPack && !rec.notInZoho) { const t = fcPack.totals[rec.itemId] = fcPack.totals[rec.itemId] || { qty: 0, n: 0, locs: [] }; t.qty += rec.qty; t.n++; if (t.locs.indexOf(loc) === -1) t.locs.push(loc); }
+  if (fcPack && fcPack.locations.indexOf(loc) === -1) fcPack.locations.push(loc);
+  showToast("Saved: " + rec.part + " \u00D7 " + rec.qty);
+  fcSel = null; fcPhoto = null; fcQ = ""; fcPendN++;
+  fcRender();
+  const s = document.getElementById("fc-q"); if (s) s.focus();
+  fcFlush();
+}
+async function fcFlush(loud) {
+  if (fcUp || !currentUser) return;
+  fcUp = true;
+  let sent = 0, errs = [];
+  try {
+    for (const p of await bgPhotos("fc")) {
+      const d = await bgCall("auditFullSave", { clientId: p.clientId, itemId: p.itemId, notInZoho: p.notInZoho, writtenName: p.writtenName, qty: p.qty, location: p.location, base64: p.base64, countedAt: p.countedAt });
+      if (!d) break;                         // offline - try later
+      if (d.success) { await bgDelPhoto(p.clientId); sent++; }
+      else if (d.serverError) break;
+      else { errs.push(p.part + ": " + d.error); if (/no longer in the Zoho list/.test(d.error || "")) { await bgDelPhoto(p.clientId); await bgAddPhoto(Object.assign({}, p, { clientId: wbNewId(), notInZoho: true, writtenName: p.part, itemId: "" })); await bgDelPhoto(p.clientId); } }
+    }
+  } finally { fcUp = false; }
+  fcPendN = (await bgPhotos("fc")).length;
+  if (errs.length) showAlert(document.getElementById("alert-au"), "error", "Not uploaded:\n" + errs.slice(0, 5).join("\n"));
+  if (sent) await fcLoad();
+  if (loud && !sent && fcPendN) showToast("No connection - the counts stay on this phone.");
+  const st = document.getElementById("fc-status"); if (st) st.innerHTML = fcStatusHtml();
+}
+function fcMineHtml() {
+  const mine = (fcPack && fcPack.mine) || [];
+  let h = '';
+  if (fcPendN) h += '<div class="wb-need">\u23F3 ' + fcPendN + ' count(s) still on this phone - they upload by themselves.</div>';
+  h += mine.map(v => '<div class="card sr-card"><div>' + (v.nz ? '<span class="im-tag">Not in Zoho</span> ' : '') + '<b>' + escHtml(v.nz ? v.written : v.part) + '</b> \u00D7 <b>' + v.qty + '</b></div>' +
+    '<div class="wb-muted" style="font-size:12px">' + escHtml(v.loc) + ' \u00B7 ' + auFmt(v.at) + (v.matchedName ? ' \u00B7 matched: ' + escHtml(v.matchedName) : '') + '</div>' +
+    '<div style="display:flex;gap:6px;margin-top:4px"><button class="btn btn-outline wb-small" style="width:auto" onclick="fcEditQty(\'' + escAttr(v.id) + '\',' + v.qty + ')">Change qty</button>' +
+    '<button class="btn btn-outline wb-small" style="width:auto" onclick="fcDel(\'' + escAttr(v.id) + '\')">Delete</button>' +
+    '<button class="btn btn-outline wb-small" style="width:auto" onclick="fcShowPhoto(\'' + escAttr(v.id) + '\')">\uD83D\uDCF7</button></div></div>').join("");
+  return h || '<div class="notif-empty">No count yet.</div>';
+}
+async function fcEditQty(id, was) {
+  const v = prompt("New quantity (was " + was + ")", was); if (v === null) return;
+  if (v.trim() === "" || isNaN(Number(v)) || Number(v) < 0) { showToast("Type a number."); return; }
+  await fcEdit({ id: id, action: "qty", qty: Number(v) });
+}
+async function fcDel(id) { if (confirm("Delete this count?")) await fcEdit({ id: id, action: "delete" }); }
+async function fcEdit(b) {
+  showBusyOverlay();
+  try { const d = await callApi("auditFullEdit", b); if (!d.success) { showToast(d.error || "Not saved."); return; } await fcLoad(); fcRender(); showToast("Saved."); }
+  catch (e) { showToast("No connection."); } finally { hideBusyOverlay(); }
+}
+async function fcShowPhoto(id) {
+  showBusyOverlay();
+  try {
+    const d = await callApi("auditFullPhoto", { id: id });
+    if (!d.success) { showToast(d.error || "No photo."); return; }
+    document.getElementById("wb-sheet-body").innerHTML = '<img src="data:image/jpeg;base64,' + d.base64 + '" style="width:100%;border-radius:8px"><button class="btn btn-outline" onclick="wbCloseSheet()">Close</button>';
+    document.getElementById("wb-sheet").classList.add("show");
+  } catch (e) { showToast("No connection."); } finally { hideBusyOverlay(); }
+}
+function fcResHtml() {
+  const s = fcPack.summary; if (!s) return '<div class="notif-empty">Open again to load.</div>';
+  let h = '<div class="est-totals"><div><span>Items counted</span><b>' + s.items + '</b></div><div><span>Zoho items in stock</span><b>' + s.zohoInStock + '</b></div>' +
+    '<div><span>Not counted yet</span><b class="' + (s.notCounted ? 'wb-cant' : '') + '">' + s.notCounted + '</b></div></div>' +
+    '<div class="wb-muted" style="font-size:12px">Not counted yet = Zoho shows stock but nobody counted it (value Rs ' + Number(s.notCountedValue).toLocaleString("en-IN") + ').</div>';
+  h += '<button class="btn btn-primary" onclick="fcAdjust()">\uD83D\uDCC4 Make adjustment sheet</button>';
+  h += '<div class="wb-section">Counting team</div>' + (s.people.map(p => '<div class="wb-muted">' + escHtml(who(p.by)) + ': <b>' + p.n + '</b></div>').join("") || '<div class="wb-muted">-</div>');
+  h += '<div class="wb-section">Not in Zoho - to match (' + s.toMatch.length + ')</div>' + s.toMatch.map(v => '<div class="card sr-card"><b>' + escHtml(v.written) + '</b> \u00D7 ' + v.qty +
+    '<div class="wb-muted" style="font-size:12px">' + escHtml(v.loc) + ' \u00B7 ' + escHtml(who(v.by)) + '</div><div style="display:flex;gap:6px;margin-top:4px">' +
+    '<button class="btn btn-outline wb-small" style="width:auto" onclick="fcShowPhoto(\'' + escAttr(v.id) + '\')">\uD83D\uDCF7</button>' +
+    '<button class="btn btn-success wb-small" style="width:auto" onclick="fcStartMatch(\'' + escAttr(v.id) + '\')">Match to Zoho item</button>' +
+    '<button class="btn btn-outline wb-small" style="width:auto" onclick="fcNewItem(\'' + escAttr(v.id) + '\')">New item for Zoho</button></div></div>').join("");
+  h += '<div class="wb-section">Biggest differences (counted vs Zoho now)</div>' + s.diffs.slice(0, 80).map(l => '<div class="wb-inv" style="padding:6px"><div><b>' + escHtml(l.part) + '</b><div class="wb-muted" style="font-size:12px">Counted ' + l.qty + ' \u00B7 Zoho ' + l.zoho + ' \u00B7 <b class="' + (l.diff < 0 ? 'wb-cant' : 'im-ok') + '">' + (l.diff > 0 ? '+' : '') + l.diff + '</b>' + (l.rate ? ' \u00B7 Rs ' + Math.round(l.diff * l.rate).toLocaleString("en-IN") : '') + ' \u00B7 ' + escHtml(l.locs.join(", ")) + '</div></div></div>').join("");
+  h += '<div class="wb-section">Latest counts</div>' + s.recent.slice(0, 30).map(v => '<div class="wb-muted" style="font-size:12px">' + auFmt(v.at) + ' \u00B7 ' + escHtml(who(v.by)) + ' \u00B7 ' + escHtml(v.nz ? v.written + ' (not in Zoho)' : v.part) + ' \u00D7 ' + v.qty + ' \u00B7 ' + escHtml(v.loc) + ' <a href="#" onclick="event.preventDefault();fcShowPhoto(\'' + escAttr(v.id) + '\')">\uD83D\uDCF7</a> <a href="#" onclick="event.preventDefault();fcEditQty(\'' + escAttr(v.id) + '\',' + v.qty + ')">edit</a> <a href="#" onclick="event.preventDefault();fcDel(\'' + escAttr(v.id) + '\')">delete</a></div>').join("");
+  return h;
+}
+function fcStartMatch(id) { const v = fcPack.summary.toMatch.find(x => x.id === id); if (!v) return; fcMatchFor = v; fcView = "count"; fcSel = null; fcQ = v.written; fcRender(); }
+async function fcNewItem(id) { if (confirm("Mark as a new item to create in Zoho?")) await fcEdit({ id: id, action: "newItem" }); }
+async function fcAdjust() {
+  showBusyOverlay();
+  try {
+    const d = await callApi("auditFullAdjust", {});
+    if (!d.success) { showToast(d.error || "Could not make it."); return; }
+    showAlert(document.getElementById("alert-au"), "success", "Adjustment sheet ready: " + d.counted + " counted items, " + d.notCounted + " not counted. Plus Rs " + Number(d.plus).toLocaleString("en-IN") + ", minus Rs " + Number(d.minus).toLocaleString("en-IN") + ".");
+    window.open(d.url, "_blank");
+  } catch (e) { showToast("No connection."); } finally { hideBusyOverlay(); }
+}
+
 async function openAudit(force) {
   const al = document.getElementById("alert-au");
   const c = pcacheLoad("au_" + currentUser);
-  if (c && c.v && !force) { auPack = c.v; renderAudit(); }
-  else if (!auPack) document.getElementById("au-body").innerHTML = '<div class="notif-empty">Loading today\'s list...</div>';
+  if (c && c.v && !force) auPack = c.v;
+  if (auTab === "full" || auPack) renderAudit();
+  else document.getElementById("au-body").innerHTML = '<div class="notif-empty">Loading today\'s list...</div>';
   try {
     const d = await callApi("getAudit", {});
     if (!d.success) { showAlert(al, "error", d.error || "Could not load."); return; }
-    auPack = d; pcacheSave("au_" + currentUser, d); hideAlert(al); renderAudit();
+    auPack = d; pcacheSave("au_" + currentUser, d); hideAlert(al); if (auTab !== "full") renderAudit();
   } catch (e) { if (!auPack) showAlert(al, "error", "No connection."); }
 }
 function auFmt(t) { return t ? new Date(t).toLocaleString("en-IN", { day: "numeric", month: "short", hour: "2-digit", minute: "2-digit" }) : ""; }
+function auTabsHtml() {
+  const p = auPack, todo = p ? p.items.filter(x => x.status !== "Done").length : 0, done = p ? p.items.length - todo : 0, nd = p ? p.diffs.length : 0;
+  return '<div class="wb-seg" style="margin:8px 0">' + [["full", "100% count"], ["todo", "To count (" + todo + ")"], ["done", "Done (" + done + ")"], ["diff", "Diff (" + nd + ")"], ["hist", "Days"]]
+    .map(t => '<button class="' + (auTab === t[0] ? "on" : "") + '" onclick="auTab=\'' + t[0] + '\';renderAudit()">' + t[1] + '</button>').join("") + '</div>';
+}
 function renderAudit() {
+  if (auTab === "full") { if (fcItems && fcPack) fcRender(); else fcOpen(); return; }
+  if (!auPack) { document.getElementById("au-body").innerHTML = auTabsHtml() + '<div class="notif-empty">Loading...</div>'; return; }
   const p = auPack, todo = p.items.filter(x => x.status !== "Done"), done = p.items.filter(x => x.status === "Done");
   let h = '<div class="wb-muted">' + (p.started ? (p.workday ? 'Today ' + new Date(p.today).toLocaleDateString("en-IN", { weekday: "short", day: "numeric", month: "short" }) + ' · ' + escHtml(p.phase) : 'No new audit list today (Sunday / holiday).') : 'The audit starts on ' + new Date(p.start).toLocaleDateString("en-IN", { day: "numeric", month: "short" }) + '.') +
     (p.canFill ? '' : ' · <b>View only</b> - the Parts Head fills the audit.') + '</div>';
   h += '<div class="est-totals"><div><span>To count</span><b class="' + (todo.length ? 'wb-cant' : '') + '">' + todo.length + '</b></div><div><span>Done today</span><b>' + done.length + '</b></div>' +
     '<div><span>Differences</span><b class="' + (p.diffs.length ? 'wb-cant' : '') + '">' + p.diffs.length + '</b></div></div>';
-  h += '<div class="wb-seg" style="margin:8px 0">' + [["todo", "To count (" + todo.length + ")"], ["done", "Done (" + done.length + ")"], ["diff", "Differences (" + p.diffs.length + ")"], ["hist", "Days"]]
-    .map(t => '<button class="' + (auTab === t[0] ? "on" : "") + '" onclick="auTab=\'' + t[0] + '\';renderAudit()">' + t[1] + '</button>').join("") + '</div>';
+  h = auTabsHtml() + h;
   if (auTab === "todo") {
     if (!todo.length) h += '<div class="notif-empty">✅ Nothing left to count.</div>';
     todo.forEach(x => { h += auCard(x); });
@@ -9117,8 +9422,8 @@ async function bgCall(action, body) {
   checkAuthReply(d);
   return d;
 }
-window.addEventListener("online", () => { if (currentUser) { csFlush(); ocFlush(); pnFlush(); } });
-setInterval(() => { if (currentUser && navigator.onLine !== false) { if (bgQ("cs").length) csFlush(); if (bgQ("oc").length) ocFlush(); bgPhotos("pn").then(a => { if (a.length) pnFlush(); }); } }, 60000);
+window.addEventListener("online", () => { if (currentUser) { csFlush(); ocFlush(); pnFlush(); fcFlush(); } });
+setInterval(() => { if (currentUser && navigator.onLine !== false) { if (bgQ("cs").length) csFlush(); if (bgQ("oc").length) ocFlush(); bgPhotos("pn").then(a => { if (a.length) pnFlush(); }); bgPhotos("fc").then(a => { if (a.length) fcFlush(); }); } }, 60000);
 
 // ============================================================
 // CONSUMABLES (22 Dec 2026) - items not in Zoho, 10 a day, max 3 photos
