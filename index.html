@@ -9052,7 +9052,12 @@ async function fcOpen() {
   if (auTab === "full") fcRender();
   fcFlush();
 }
-function fcLoc() { try { return localStorage.getItem("fc_loc_" + currentUser) || ""; } catch (e) { return ""; } }
+function fcLocInput(el) {
+  const v = el.value.toUpperCase().replace(/[^A-Z0-9]/g, "");
+  if (v !== el.value) { const p = el.selectionStart - (el.value.length - v.length); el.value = v; try { el.setSelectionRange(p, p); } catch (e) { /* ignore */ } }
+  try { localStorage.setItem("fc_loc_" + currentUser, v); } catch (e) { /* ignore */ }
+}
+function fcLoc() { try { return (localStorage.getItem("fc_loc_" + currentUser) || "").toUpperCase().replace(/[^A-Z0-9]/g, ""); } catch (e) { return ""; } }
 // counted so far = server totals + counts still on this phone
 function fcTotals(id) {
   const t = fcPack && fcPack.totals && fcPack.totals[id], o = t ? { qty: t.qty, n: t.n, locs: t.locs.slice() } : { qty: 0, n: 0, locs: [] };
@@ -9085,8 +9090,8 @@ function fcCountHtml() {
   const locs = (fcPack && fcPack.locations) || [];
   let h = '<div class="card">';
   if (fcShared()) h += '<label>Your name <span class="wb-muted">(saved on this phone)</span></label><input type="text" id="fc-name" value="' + escAttr(fcName()) + '" placeholder="Your name" oninput="try{localStorage.setItem(\'fc_name\',this.value.trim())}catch(e){}" onchange="fcLoad().then(()=>{})">';
-  h += '<label>Location <span class="wb-muted">(rack / shelf / area - stays till you change it)</span></label>' +
-    '<input type="text" id="fc-loc" list="fc-locs" value="' + escAttr(fcLoc()) + '" placeholder="e.g. Rack A3" oninput="try{localStorage.setItem(\'fc_loc_\'+currentUser,this.value.trim())}catch(e){}">' +
+  h += '<label>Rack number <span class="wb-muted">(capital letters and numbers only, no space - stays till you change it)</span></label>' +
+    '<input type="text" id="fc-loc" list="fc-locs" value="' + escAttr(fcLoc()) + '" placeholder="e.g. A3" autocapitalize="characters" autocomplete="off" oninput="fcLocInput(this)">' +
     '<datalist id="fc-locs">' + locs.map(l => '<option value="' + escAttr(l) + '">').join("") + '</datalist>';
   if (fcMatchFor) h += '<div class="alert alert-info show" style="margin-top:6px">Pick the right Zoho item for this count: <b>' + escHtml(fcMatchFor.written) + '</b> - pick its Zoho item below. <a href="#" onclick="event.preventDefault();fcView=fcMatchFor.back||\'res\';fcMatchFor=null;fcRender()">Cancel</a></div>';
   if (!fcSel) {
@@ -9170,10 +9175,10 @@ function fcCompress(file) {
   });
 }
 async function fcSave() {
-  const loc = (document.getElementById("fc-loc").value || "").trim();
+  const loc = (document.getElementById("fc-loc").value || "").toUpperCase().replace(/[^A-Z0-9]/g, "");
   const qv = (document.getElementById("fc-qty").value || "").trim();
   const wn = fcSel && fcSel.nz ? (document.getElementById("fc-wn").value || "").trim() : "";
-  if (!loc) { showToast("Type the location first."); return; }
+  if (!loc) { showToast("Type the rack number first (e.g. A3)."); return; }
   if (!fcPhoto) { showToast("Take 1 photo of the item."); return; }
   if (qv === "" || isNaN(Number(qv)) || Number(qv) < 0) { showToast("Type the quantity counted."); return; }
   if (fcSel.nz && !wn) { showToast("Write the name / number seen on the part."); return; }
