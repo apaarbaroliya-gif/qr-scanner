@@ -8988,6 +8988,9 @@ let auPack = null, auTab = Date.now() < new Date(2027, 0, 10).getTime() ? "full"
 // ============================================================
 // 100% PARTS COUNT (2 Jan 2027): 1 photo + Zoho item (smart search) + qty + location; "Not in Zoho" for the rest
 // ============================================================
+let fcPendRecs = [];
+function fcName() { try { return localStorage.getItem("fc_name") || ""; } catch (e) { return ""; } }
+function fcShared() { return !!((fcPack && fcPack.shared) || (pcacheLoad("fc_items") || {}).shared); }
 let fcItems = null, fcIdx = null, fcPack = null, fcSel = null, fcPhoto = null, fcQ = "", fcView = "count", fcMatchFor = null, fcPendN = 0, fcUp = false;
 function fcNorm(s) { return String(s || "").toUpperCase().replace(/[^A-Z0-9]+/g, " ").trim(); }
 function fcCompact(s) { return String(s || "").toUpperCase().replace(/[^A-Z0-9]/g, ""); }
@@ -9035,22 +9038,28 @@ async function fcLoadItems(force) {
   if (fcItems && !force && ci && ci.at > Date.now() - 6 * 3600000) return;
   try {
     const d = await callApi("auditFullItems", {});
-    if (d.success) { fcItems = d.items; fcBuildIdx(); pcacheSave("fc_items", { items: d.items, at: Date.now() }); }
+    if (d.success) { fcItems = d.items; fcBuildIdx(); pcacheSave("fc_items", { items: d.items, at: Date.now(), shared: !!d.shared }); }
   } catch (e) { /* keep the saved list */ }
 }
 async function fcLoad() {
   const c = pcacheLoad("fc_" + currentUser); if (c && !fcPack) fcPack = c;
-  try { const d = await callApi("auditFull", {}); if (d.success) { fcPack = d; pcacheSave("fc_" + currentUser, d); } } catch (e) { /* offline */ }
+  try { const d = await callApi("auditFull", { counterName: fcName() }); if (d.success) { fcPack = d; pcacheSave("fc_" + currentUser, d); } } catch (e) { /* offline */ }
 }
 async function fcOpen() {
   document.getElementById("au-body").innerHTML = auTabsHtml() + '<div class="notif-empty">Loading the Zoho item list...</div>';
   await Promise.all([fcLoadItems(false), fcLoad()]);
-  fcPendN = (await bgPhotos("fc")).length;
+  fcPendRecs = await bgPhotos("fc"); fcPendN = fcPendRecs.length;
   if (auTab === "full") fcRender();
   fcFlush();
 }
 function fcLoc() { try { return localStorage.getItem("fc_loc_" + currentUser) || ""; } catch (e) { return ""; } }
-function fcTotals(id) { return (fcPack && fcPack.totals && fcPack.totals[id]) || null; }
+// counted so far = server totals + counts still on this phone
+function fcTotals(id) {
+  const t = fcPack && fcPack.totals && fcPack.totals[id], o = t ? { qty: t.qty, n: t.n, locs: t.locs.slice() } : { qty: 0, n: 0, locs: [] };
+  fcPendRecs.forEach(p => { if (p.itemId === id && !p.notInZoho) { o.qty += p.qty; o.n++; const l = p.location + (p.binNo ? " bin " + p.binNo : ""); if (o.locs.indexOf(l) === -1) o.locs.push(l); } });
+  return o.n ? o : null;
+}
+function fcZohoTxt(o) { const t = fcTotals(o.id); return 'Zoho <b>' + o.q + '</b>' + (t ? ' <b class="wb-cant">(\u2212' + (Math.round(t.qty * 100) / 100) + ')</b>' : ''); }
 function fcRender() {
   const el = document.getElementById("au-body"); if (!el) return;
   const canView = fcPack && fcPack.canView;
@@ -9074,6 +9083,7 @@ function fcStatusHtml() {
 function fcCountHtml() {
   const locs = (fcPack && fcPack.locations) || [];
   let h = '<div class="card">';
+  if (fcShared()) h += '<label>Your name <span class="wb-muted">(saved on this phone)</span></label><input type="text" id="fc-name" value="' + escAttr(fcName()) + '" placeholder="Your name" oninput="try{localStorage.setItem(\'fc_name\',this.value.trim())}catch(e){}" onchange="fcLoad().then(()=>{})">';
   h += '<label>Location <span class="wb-muted">(rack / shelf / area - stays till you change it)</span></label>' +
     '<input type="text" id="fc-loc" list="fc-locs" value="' + escAttr(fcLoc()) + '" placeholder="e.g. Rack A3" oninput="try{localStorage.setItem(\'fc_loc_\'+currentUser,this.value.trim())}catch(e){}">' +
     '<datalist id="fc-locs">' + locs.map(l => '<option value="' + escAttr(l) + '">').join("") + '</datalist>';
@@ -9087,13 +9097,15 @@ function fcCountHtml() {
     h += '<div class="card" style="margin-top:8px;border:2px solid var(--primary, #f5b800)"><div>' + (fcSel.nz ? '<span class="im-tag">Not in Zoho</span> ' : '') + '<b>' + escHtml(fcSel.nz ? "Write the name / number on the part" : fcSel.n) + '</b></div>' +
       (fcSel.nz ? '<input type="text" id="fc-wn" value="' + escAttr(fcSel.written || fcQ) + '" placeholder="Name / number seen on the part">' :
         '<div class="wb-muted" style="font-size:12px">' + escHtml([fcSel.sku, fcSel.pn, fcSel.b].filter(Boolean).join(" \u00B7 ")) + '</div>' +
+        '<div style="font-size:13px">' + fcZohoTxt(fcSel) + '</div>' +
         (t ? '<div class="wb-need" style="font-size:12px">Already counted: ' + t.qty + ' in ' + escHtml(t.locs.join(", ")) + ' - count only what is in THIS place</div>' : '')) +
       '<a href="#" onclick="event.preventDefault();fcSel=null;fcPhoto=null;fcRender()">Change item</a></div>';
     h += '<div style="display:flex;gap:8px;align-items:center;margin-top:8px">' +
       '<button class="btn btn-outline" style="width:auto;margin:0 !important" onclick="fcTakePhoto()">' + (fcPhoto ? '\uD83D\uDCF7 Retake' : '\uD83D\uDCF7 Take photo') + '</button>' +
       (fcPhoto ? '<img src="data:image/jpeg;base64,' + fcPhoto + '" style="height:56px;border-radius:6px">' : '<span class="wb-muted" style="font-size:12px">1 photo needed</span>') + '</div>' +
-      '<label style="margin-top:8px">Quantity counted here</label><input type="number" inputmode="decimal" min="0" step="any" id="fc-qty" placeholder="Qty">' +
-      '<button class="btn btn-success" onclick="fcSave()">Save count</button>';
+      '<div style="display:flex;gap:8px;margin-top:8px"><div style="flex:1"><label>Qty counted here</label><input type="number" inputmode="decimal" min="0" step="any" id="fc-qty" placeholder="Qty" onkeydown="if(event.key===\'Enter\')fcSave()"></div>' +
+      '<div style="flex:1"><label>Bin no. <span class="wb-muted">(optional)</span></label><input type="text" id="fc-bin" placeholder="Bin" onkeydown="if(event.key===\'Enter\')fcSave()"></div></div>' +
+      '<button class="btn btn-success" onclick="fcSave()">Next \u25B8</button>';
   }
   return h + '</div>';
 }
@@ -9104,9 +9116,8 @@ function fcShowResults() {
   if (q.length < 2) { box.innerHTML = '<div class="wb-muted" style="font-size:12px">Type 2+ letters or numbers.</div>'; return; }
   const r = fcSearch(q, 25);
   box.innerHTML = r.map((o, i) => {
-    const t = fcTotals(o.id);
     return '<div class="wb-inv" style="cursor:pointer;padding:8px" onclick="fcPick(' + i + ')"><div><b>' + escHtml(o.n) + '</b>' +
-      '<div class="wb-muted" style="font-size:11px">' + escHtml([o.sku, o.pn, o.b].filter(Boolean).join(" \u00B7 ")) + (fcMatchFor ? ' \u00B7 Zoho ' + o.q : '') + (t ? ' \u00B7 <span class="wb-need">counted ' + t.qty + '</span>' : '') + '</div></div><div class="wb-muted">&rsaquo;</div></div>';
+      '<div class="wb-muted" style="font-size:11px">' + escHtml([o.sku, o.pn, o.b].filter(Boolean).join(" \u00B7 ")) + '</div></div><div style="white-space:nowrap;font-size:13px;text-align:right">' + fcZohoTxt(o) + '</div></div>';
   }).join("") + (fcMatchFor ? '' : '<div class="wb-inv" style="cursor:pointer;padding:8px" onclick="fcPick(-1)"><div><b>\u2795 Not in the list - save as "Not in Zoho"</b><div class="wb-muted" style="font-size:11px">photo + the name written on it; the Parts Head matches it later</div></div></div>');
   fcLastRes = r;
 }
@@ -9134,11 +9145,28 @@ function fcTakePhoto() {
 }
 async function fcPhotoChosen(inp) {
   const f = inp.files && inp.files[0]; if (!f) return;
-  const keep = { q: (document.getElementById("fc-qty") || {}).value || "", w: (document.getElementById("fc-wn") || {}).value };
-  try { fcPhoto = await inspCompress(f); } catch (e) { showToast("Could not read the photo."); return; }
+  const keep = { q: (document.getElementById("fc-qty") || {}).value || "", b: (document.getElementById("fc-bin") || {}).value || "", w: (document.getElementById("fc-wn") || {}).value };
+  try { fcPhoto = await fcCompress(f); } catch (e) { showToast("Could not read the photo."); return; }
   if (fcSel && fcSel.nz && keep.w !== undefined) fcSel.written = keep.w;
   fcRender();
+  const bn = document.getElementById("fc-bin"); if (bn) bn.value = keep.b;
   const q = document.getElementById("fc-qty"); if (q) { q.value = keep.q; q.focus(); }
+}
+// smaller photo = faster upload (about 60-90 KB)
+function fcCompress(file) {
+  return new Promise((res, rej) => {
+    const img = new Image();
+    img.onload = () => {
+      const max = 960, scale = Math.min(1, max / Math.max(img.width, img.height));
+      const c = document.createElement("canvas");
+      c.width = Math.round(img.width * scale); c.height = Math.round(img.height * scale);
+      c.getContext("2d").drawImage(img, 0, 0, c.width, c.height);
+      URL.revokeObjectURL(img.src);
+      res(c.toDataURL("image/jpeg", 0.6).split(",")[1]);
+    };
+    img.onerror = () => rej(new Error("not an image"));
+    img.src = URL.createObjectURL(file);
+  });
 }
 async function fcSave() {
   const loc = (document.getElementById("fc-loc").value || "").trim();
@@ -9148,11 +9176,13 @@ async function fcSave() {
   if (!fcPhoto) { showToast("Take 1 photo of the item."); return; }
   if (qv === "" || isNaN(Number(qv)) || Number(qv) < 0) { showToast("Type the quantity counted."); return; }
   if (fcSel.nz && !wn) { showToast("Write the name / number seen on the part."); return; }
+  if (fcShared() && !fcName()) { showToast("Type your name at the top first."); const n = document.getElementById("fc-name"); if (n) n.focus(); return; }
+  const bin = ((document.getElementById("fc-bin") || {}).value || "").trim();
   try { localStorage.setItem("fc_loc_" + currentUser, loc); } catch (e) { /* ignore */ }
-  const rec = { mod: "fc", itemId: fcSel.nz ? "" : fcSel.id, part: fcSel.nz ? wn : fcSel.n, notInZoho: !!fcSel.nz, writtenName: wn, qty: Number(qv), location: loc, base64: fcPhoto, countedAt: Date.now() };
+  const rec = { mod: "fc", itemId: fcSel.nz ? "" : fcSel.id, part: fcSel.nz ? wn : fcSel.n, notInZoho: !!fcSel.nz, writtenName: wn, qty: Number(qv), location: loc, binNo: bin, counterName: fcName(), base64: fcPhoto, countedAt: Date.now() };
+  rec.clientId = wbNewId();
   try { await bgAddPhoto(rec); } catch (e) { showToast("Could not save on the phone: " + e.message); return; }
-  // count it locally at once (the "already counted" line)
-  if (fcPack && !rec.notInZoho) { const t = fcPack.totals[rec.itemId] = fcPack.totals[rec.itemId] || { qty: 0, n: 0, locs: [] }; t.qty += rec.qty; t.n++; if (t.locs.indexOf(loc) === -1) t.locs.push(loc); }
+  fcPendRecs.push(rec);   // counted at once on this phone (the "(-N)" sign)
   if (fcPack && fcPack.locations.indexOf(loc) === -1) fcPack.locations.push(loc);
   showToast("Saved: " + rec.part + " \u00D7 " + rec.qty);
   fcSel = null; fcPhoto = null; fcQ = ""; fcPendN++;
@@ -9166,16 +9196,16 @@ async function fcFlush(loud) {
   let sent = 0, errs = [];
   try {
     for (const p of await bgPhotos("fc")) {
-      const d = await bgCall("auditFullSave", { clientId: p.clientId, itemId: p.itemId, notInZoho: p.notInZoho, writtenName: p.writtenName, qty: p.qty, location: p.location, base64: p.base64, countedAt: p.countedAt });
+      const d = await bgCall("auditFullSave", { clientId: p.clientId, itemId: p.itemId, notInZoho: p.notInZoho, writtenName: p.writtenName, qty: p.qty, location: p.location, binNo: p.binNo || "", counterName: p.counterName || fcName(), base64: p.base64, countedAt: p.countedAt });
       if (!d) break;                         // offline - try later
       if (d.success) { await bgDelPhoto(p.clientId); sent++; }
       else if (d.serverError) break;
       else { errs.push(p.part + ": " + d.error); if (/no longer in the Zoho list/.test(d.error || "")) { await bgDelPhoto(p.clientId); await bgAddPhoto(Object.assign({}, p, { clientId: wbNewId(), notInZoho: true, writtenName: p.part, itemId: "" })); await bgDelPhoto(p.clientId); } }
     }
   } finally { fcUp = false; }
-  fcPendN = (await bgPhotos("fc")).length;
-  if (errs.length) showAlert(document.getElementById("alert-au"), "error", "Not uploaded:\n" + errs.slice(0, 5).join("\n"));
   if (sent) await fcLoad();
+  fcPendRecs = await bgPhotos("fc"); fcPendN = fcPendRecs.length;
+  if (errs.length) showAlert(document.getElementById("alert-au"), "error", "Not uploaded:\n" + errs.slice(0, 5).join("\n"));
   if (loud && !sent && fcPendN) showToast("No connection - the counts stay on this phone.");
   const st = document.getElementById("fc-status"); if (st) st.innerHTML = fcStatusHtml();
 }
@@ -9184,7 +9214,7 @@ function fcMineHtml() {
   let h = '';
   if (fcPendN) h += '<div class="wb-need">\u23F3 ' + fcPendN + ' count(s) still on this phone - they upload by themselves.</div>';
   h += mine.map(v => '<div class="card sr-card"><div>' + (v.nz ? '<span class="im-tag">Not in Zoho</span> ' : '') + '<b>' + escHtml(v.nz ? v.written : v.part) + '</b> \u00D7 <b>' + v.qty + '</b></div>' +
-    '<div class="wb-muted" style="font-size:12px">' + escHtml(v.loc) + ' \u00B7 ' + auFmt(v.at) + (v.matchedName ? ' \u00B7 matched: ' + escHtml(v.matchedName) : '') + '</div>' +
+    '<div class="wb-muted" style="font-size:12px">' + escHtml(v.loc + (v.bin ? " \u00B7 bin " + v.bin : "")) + ' \u00B7 ' + auFmt(v.at) + (v.matchedName ? ' \u00B7 matched: ' + escHtml(v.matchedName) : '') + '</div>' +
     '<div style="display:flex;gap:6px;margin-top:4px"><button class="btn btn-outline wb-small" style="width:auto" onclick="fcEditQty(\'' + escAttr(v.id) + '\',' + v.qty + ')">Change qty</button>' +
     '<button class="btn btn-outline wb-small" style="width:auto" onclick="fcDel(\'' + escAttr(v.id) + '\')">Delete</button>' +
     '<button class="btn btn-outline wb-small" style="width:auto" onclick="fcShowPhoto(\'' + escAttr(v.id) + '\')">\uD83D\uDCF7</button></div></div>').join("");
@@ -9198,13 +9228,13 @@ async function fcEditQty(id, was) {
 async function fcDel(id) { if (confirm("Delete this count?")) await fcEdit({ id: id, action: "delete" }); }
 async function fcEdit(b) {
   showBusyOverlay();
-  try { const d = await callApi("auditFullEdit", b); if (!d.success) { showToast(d.error || "Not saved."); return; } await fcLoad(); fcRender(); showToast("Saved."); }
+  try { const d = await callApi("auditFullEdit", Object.assign({ counterName: fcName() }, b)); if (!d.success) { showToast(d.error || "Not saved."); return; } await fcLoad(); fcRender(); showToast("Saved."); }
   catch (e) { showToast("No connection."); } finally { hideBusyOverlay(); }
 }
 async function fcShowPhoto(id) {
   showBusyOverlay();
   try {
-    const d = await callApi("auditFullPhoto", { id: id });
+    const d = await callApi("auditFullPhoto", { id: id, counterName: fcName() });
     if (!d.success) { showToast(d.error || "No photo."); return; }
     document.getElementById("wb-sheet-body").innerHTML = '<img src="data:image/jpeg;base64,' + d.base64 + '" style="width:100%;border-radius:8px"><button class="btn btn-outline" onclick="wbCloseSheet()">Close</button>';
     document.getElementById("wb-sheet").classList.add("show");
@@ -9253,6 +9283,7 @@ async function openAudit(force) {
 function auFmt(t) { return t ? new Date(t).toLocaleString("en-IN", { day: "numeric", month: "short", hour: "2-digit", minute: "2-digit" }) : ""; }
 function auTabsHtml() {
   const p = auPack, todo = p ? p.items.filter(x => x.status !== "Done").length : 0, done = p ? p.items.length - todo : 0, nd = p ? p.diffs.length : 0;
+  if (fcShared()) { auTab = "full"; return ''; }   // the shared count login sees only the 100% count
   return '<div class="wb-seg" style="margin:8px 0">' + [["full", "100% count"], ["todo", "To count (" + todo + ")"], ["done", "Done (" + done + ")"], ["diff", "Diff (" + nd + ")"], ["hist", "Days"]]
     .map(t => '<button class="' + (auTab === t[0] ? "on" : "") + '" onclick="auTab=\'' + t[0] + '\';renderAudit()">' + t[1] + '</button>').join("") + '</div>';
 }
