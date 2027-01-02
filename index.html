@@ -9068,7 +9068,7 @@ function fcRender() {
   }
 }
 function fcStatusHtml() {
-  return '100% count ' + escHtml((fcPack && fcPack.session) || "") + ' \u00B7 ' + ((fcPack && fcPack.count) || 0) + ' counts saved' +
+  return (fcPack && fcPack.test ? '<div class="alert alert-info show" style="margin:0 0 6px">\uD83E\uDDEA TEST MODE (before the count day): nothing is saved - no sheet, no photos. Test counts disappear within 6 hours.</div>' : '') + '100% count ' + escHtml((fcPack && fcPack.session) || "") + ' \u00B7 ' + ((fcPack && fcPack.count) || 0) + ' counts saved' +
     (fcPendN ? ' \u00B7 <b class="wb-cant">\u23F3 ' + fcPendN + ' on this phone, uploading</b> <a href="#" onclick="event.preventDefault();fcFlush(true)">retry</a>' : '') + (fcItems ? ' \u00B7 ' + fcItems.length + ' Zoho items' : '');
 }
 function fcCountHtml() {
@@ -9234,7 +9234,7 @@ async function fcAdjust() {
     const d = await callApi("auditFullAdjust", {});
     if (!d.success) { showToast(d.error || "Could not make it."); return; }
     showAlert(document.getElementById("alert-au"), "success", "Adjustment sheet ready: " + d.counted + " counted items, " + d.notCounted + " not counted. Plus Rs " + Number(d.plus).toLocaleString("en-IN") + ", minus Rs " + Number(d.minus).toLocaleString("en-IN") + ".");
-    window.open(d.url, "_blank");
+    if (d.test) showToast("Test day - no sheet written."); else window.open(d.url, "_blank");
   } catch (e) { showToast("No connection."); } finally { hideBusyOverlay(); }
 }
 
